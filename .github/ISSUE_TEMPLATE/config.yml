@@ -1,0 +1,11 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Questions and ideas (Discussions)
+    url: https://github.com/CocofireHD/Siderite/discussions
+    about: "How do I...?", setups and general talk - not a bug.
+  - name: Documentation
+    url: https://github.com/CocofireHD/Siderite/blob/main/docs/hosting.md
+    about: How to install, configure and run the server.
+  - name: Report a security issue privately
+    url: https://github.com/CocofireHD/Siderite/security/advisories/new
+    about: Never report a vulnerability in a public issue.

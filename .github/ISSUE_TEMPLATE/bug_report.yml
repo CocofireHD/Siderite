@@ -1,0 +1,82 @@
+name: Bug report
+description: Something broken, crashing, or different from vanilla Minecraft 26.3
+labels: ["bug", "needs-info"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Thanks for the report. Please do **not** attach any of Mojang's files (the game jar,
+        assets, or prepared resources), and remove tokens, player IPs and the server folder from
+        your logs.
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened
+      description: What did you do, and what went wrong?
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: What you expected
+      description: What vanilla Minecraft 26.3 or the docs do instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Start the server with ...
+        2. Join and ...
+        3. ...
+    validations:
+      required: true
+  - type: dropdown
+    id: where
+    attributes:
+      label: Where
+      options:
+        - Dedicated server (horizon-server)
+        - Horizon game client
+        - Install or packaging (Docker, Pterodactyl, service)
+        - The mod API
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: Siderite version
+      description: The release tag or commit (`horizon-server --version`).
+    validations:
+      required: true
+  - type: input
+    id: minecraft
+    attributes:
+      label: Minecraft version
+      placeholder: "26.3"
+    validations:
+      required: true
+  - type: input
+    id: os
+    attributes:
+      label: OS and hardware
+      placeholder: Linux x86_64 / Windows 11 / macOS ...
+  - type: textarea
+    id: logs
+    attributes:
+      label: Logs
+      description: |
+        The end of `logs/latest.log`, or the crash report from `crash-reports/`. Not the whole
+        file, and nothing that names players or tokens.
+      render: text
+  - type: checkboxes
+    id: checks
+    attributes:
+      label: Before sending
+      options:
+        - label: I searched the existing issues.
+          required: true
+        - label: I attached no files from Mojang (game jar, assets, prepared resources).
+          required: true
+        - label: This is not a "how do I" question (those go to Discussions).

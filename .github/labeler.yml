@@ -1,0 +1,34 @@
+# Labels for pull requests by the paths they change (actions/labeler, .github/workflows/labeler.yml).
+server:
+  - changed-files:
+      - any-glob-to-any-file:
+          - crates/horizon-server/**
+          - crates/horizon-server-launch/**
+          - crates/horizon-server-files/**
+packaging:
+  - changed-files:
+      - any-glob-to-any-file:
+          - packaging/**
+          - install.sh
+          - install.ps1
+pterodactyl:
+  - changed-files:
+      - any-glob-to-any-file:
+          - packaging/server/pterodactyl-egg*.json
+          - packaging/server/panel-start.sh
+performance:
+  - changed-files:
+      - any-glob-to-any-file:
+          - crates/horizon-perf/**
+          - crates/horizon-perf-format/**
+          - crates/horizon-bench/**
+          - BENCHMARKS.md
+worldgen:
+  - changed-files:
+      - any-glob-to-any-file:
+          - crates/horizon-world/src/worldgen/**
+documentation:
+  - changed-files:
+      - any-glob-to-any-file:
+          - docs/**
+          - "**/*.md"

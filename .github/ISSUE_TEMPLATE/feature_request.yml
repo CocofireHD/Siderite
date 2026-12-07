@@ -1,0 +1,36 @@
+name: Feature or mod API request
+description: Something new you would like the server or the mod API to do
+labels: ["enhancement"]
+body:
+  - type: textarea
+    id: problem
+    attributes:
+      label: What are you trying to do?
+      description: The problem or the missing piece, not only the solution you have in mind.
+    validations:
+      required: true
+  - type: textarea
+    id: idea
+    attributes:
+      label: What would you like?
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Dedicated server (horizon-server)
+        - Gameplay parity with vanilla
+        - Mod API (native Rust/WASM mods)
+        - Packaging (Docker, Pterodactyl, install)
+    validations:
+      required: true
+  - type: dropdown
+    id: paper
+    attributes:
+      label: Does Paper or a Bukkit plugin do this?
+      description: Java plugins do not run here, but naming the Paper API or plugin helps.
+      options:
+        - Not related to Paper
+        - Paper has it
+        - A Bukkit/Paper plugin has it
+        - Not sure
