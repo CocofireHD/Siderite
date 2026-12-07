@@ -6,13 +6,6 @@
 //! - `PLAYER_SIMULATION` at level `31 - simulationDistance` on its own chunk.
 //!
 //! A `/forceload`ed chunk holds a `FORCED` ticket at level 31 of both kinds.
-//! A thrown ender pearl whose owner is a player holds an `ENDER_PEARL` ticket
-//! of radius 2 (level 31 of both kinds) on the chunk it is in, refreshed while
-//! the pearl ticks (`ThrownEnderpearl.tick` calls
-//! `ServerPlayer.registerAndUpdateEnderPearlTicket` every 40 ticks, the
-//! ticket's timeout, and whenever the pearl changes chunk): a pearl waiting
-//! in a bubble column therefore keeps its chunk entity ticking with nobody
-//! near it, for as long as its owner stays online.
 //! An entity that came through a portal leaves a `PORTAL` ticket of radius 3
 //! (`Entity.placePortalTicket`: level 30 of both kinds, for 300 ticks) on the
 //! chunk it arrived in; it keeps that level running with no player in it.
@@ -62,15 +55,17 @@ const PORTAL_TIMEOUT: i64 = 300;
 /// minus it.
 const PORTAL_RADIUS: i32 = 3;
 const PORTAL_LEVEL: i32 = FULL as i32 - PORTAL_RADIUS;
+/// `TicketType.ENDER_PEARL`'s timeout, in ticks.
+const ENDER_PEARL_TIMEOUT: i64 = 40;
+/// `ServerPlayer.placeEnderPearlTicket`'s radius: `addTicketWithRadius(ENDER_PEARL, chunk, 2)`,
+/// level `FULL` (33) minus it, so the pearl's chunk entity ticks.
+const ENDER_PEARL_RADIUS: i32 = 2;
+const ENDER_PEARL_LEVEL: i32 = FULL as i32 - ENDER_PEARL_RADIUS;
 /// `EnderDragonFight.tick`'s radius on the arena it holds a ticket on:
 /// `addTicketWithRadius(TicketType.DRAGON, new ChunkPos(0, 0), 9)`, whose level
 /// is `FULL` (33) minus the radius.
 const ARENA_RADIUS: i32 = 9;
 const ARENA_LEVEL: i32 = FULL as i32 - ARENA_RADIUS;
-/// `ServerPlayer.placeEnderPearlTicket`: `addTicketWithRadius(ENDER_PEARL,
-/// chunk, 2)`, whose level is `FULL` (33) minus the radius.
-const ENDER_PEARL_RADIUS: i32 = 2;
-pub const ENDER_PEARL_LEVEL: i32 = FULL as i32 - ENDER_PEARL_RADIUS;
 
 /// The tickets of one level: where its players are, its forced chunks, its
 /// portal tickets, the dragon fight's arena while a player watches it, and the
@@ -79,11 +74,7 @@ pub const ENDER_PEARL_LEVEL: i32 = FULL as i32 - ENDER_PEARL_RADIUS;
 pub struct Sources {
     pub players: Vec<(i32, i32)>,
     pub forced: Vec<(i32, i32)>,
-    /// The chunks of the player-owned ender pearls in the level
-    /// (`TicketType.ENDER_PEARL`, level 31 of both kinds), for as long as
-    /// each pearl is in the level and its owner is online.
-    pub ender_pearls: Vec<(i32, i32)>,
-    /// Each `PORTAL` ticket's chunk and level.
+    /// Each `PORTAL` and `ENDER_PEARL` ticket's chunk and level.
     pub portal: Vec<((i32, i32), i32)>,
     /// The arena the dragon fight holds a `TicketType.DRAGON` ticket on while
     /// its boss bar has a watcher (`EnderDragonFight.tick`), `None` once none
@@ -353,15 +344,6 @@ impl Tiled {
                 i32::from(ENTITY_TICKING),
             );
         }
-        for &p in &s.ender_pearls {
-            map.add(
-                p,
-                ticket_radius(ENDER_PEARL_LEVEL, recording),
-                ENDER_PEARL_LEVEL,
-                0,
-                ENDER_PEARL_LEVEL,
-            );
-        }
         for &(p, level) in &s.portal {
             map.add(p, ticket_radius(level, recording), level, 0, level);
         }
@@ -477,7 +459,8 @@ impl Levels {
     }
 }
 
-/// A `TicketType.PORTAL` ticket, as `chunk_tickets.dat` saves it.
+/// A timed ticket: a `TicketType.PORTAL` one, as `chunk_tickets.dat` saves it,
+/// or an `ENDER_PEARL` one ([`ChunkTickets::add_ender_pearl`]), never saved.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct PortalTicket {
     pub chunk: (i32, i32),
@@ -492,6 +475,9 @@ pub struct ChunkTickets {
     sources: Option<Sources>,
     levels: Levels,
     portal: Vec<PortalTicket>,
+    /// The `TicketType.ENDER_PEARL` tickets: timed as `PORTAL` ones are, but not saved
+    /// (`TicketType`'s flags 14 have no `FLAG_PERSIST`).
+    ender_pearl: Vec<PortalTicket>,
     /// Whether [`Self::update`] keeps the level changes it makes.
     recording: bool,
     /// The level changes since the game last took them, in the order the
@@ -514,7 +500,6 @@ impl ChunkTickets {
             && next.simulation_distance == old.simulation_distance
             && next.players == old.players
             && next.forced == old.forced
-            && next.ender_pearls == old.ender_pearls
             && next.dragon == old.dragon
             && next.viewed == old.viewed
             && self.portal_matches(old)
@@ -525,10 +510,8 @@ impl ChunkTickets {
             s.players.sort_unstable();
             s.players.dedup();
             s.forced.sort_unstable();
-            s.ender_pearls.sort_unstable();
-            s.ender_pearls.dedup();
             s.viewed.sort_unstable();
-            s.portal = self.portal.iter().map(|t| (t.chunk, t.level)).collect();
+            s.portal = self.timed().map(|t| (t.chunk, t.level)).collect();
             s.portal.sort_unstable();
         }
         if sources == self.sources {
@@ -552,12 +535,15 @@ impl ChunkTickets {
     }
 
     fn portal_matches(&self, sources: &Sources) -> bool {
-        self.portal.len() == sources.portal.len()
+        self.portal.len() + self.ender_pearl.len() == sources.portal.len()
             && sources.portal.iter().all(|chunk| {
-                self.portal
-                    .iter()
+                self.timed()
                     .any(|ticket| (ticket.chunk, ticket.level) == *chunk)
             })
+    }
+    /// The timed tickets that give levels: `PORTAL`, then `ENDER_PEARL`.
+    fn timed(&self) -> impl Iterator<Item = &PortalTicket> {
+        self.portal.iter().chain(&self.ender_pearl)
     }
     /// Keep (or stop keeping) each chunk's level changes, for a
     /// `chunk_ticket_level_updated` listener. With `false`, updates omit the
@@ -633,9 +619,6 @@ impl ChunkTickets {
         if s.players.binary_search(&chunk).is_ok() {
             visit("player_simulation", simulation);
         }
-        if s.ender_pearls.binary_search(&chunk).is_ok() {
-            visit("ender_pearl", ENDER_PEARL_LEVEL);
-        }
         if s.dragon == Some(chunk) {
             visit("dragon", ARENA_LEVEL);
         }
@@ -660,14 +643,7 @@ impl ChunkTickets {
     /// `TicketStorage.addTicket`: one of the same level already on the chunk
     /// only starts its timeout again.
     fn add(&mut self, ticket: PortalTicket) {
-        match self
-            .portal
-            .iter_mut()
-            .find(|t| t.chunk == ticket.chunk && t.level == ticket.level)
-        {
-            Some(t) => t.ticks_left = PORTAL_TIMEOUT,
-            None => self.portal.push(ticket),
-        }
+        add_timed(&mut self.portal, ticket, PORTAL_TIMEOUT);
     }
     /// `Entity.placePortalTicket`: a `PORTAL` ticket of radius 3.
     pub fn add_portal(&mut self, chunk: (i32, i32)) {
@@ -677,53 +653,65 @@ impl ChunkTickets {
             ticks_left: PORTAL_TIMEOUT,
         });
     }
-    /// `TicketStorage.purgeStaleTickets` for the `PORTAL` tickets, once a
-    /// tick: a ticket counts down only where `can_expire` (`canTicketExpire`:
-    /// `PORTAL` waits for its chunk to finish loading) and goes below zero,
-    /// `PORTAL_TIMEOUT + 1` counted ticks after it was placed.
+    /// `ServerPlayer.placeEnderPearlTicket`: an `ENDER_PEARL` ticket of radius 2,
+    /// which starts the timeout of one already on the chunk again.
+    pub fn add_ender_pearl(&mut self, chunk: (i32, i32)) {
+        add_timed(
+            &mut self.ender_pearl,
+            PortalTicket {
+                chunk,
+                level: ENDER_PEARL_LEVEL,
+                ticks_left: ENDER_PEARL_TIMEOUT,
+            },
+            ENDER_PEARL_TIMEOUT,
+        );
+    }
+    /// `TicketStorage.purgeStaleTickets` for the `PORTAL` and `ENDER_PEARL`
+    /// tickets, once a tick: a ticket counts down only where `can_expire`
+    /// (`canTicketExpire`: neither type has `FLAG_CAN_EXPIRE_IF_UNLOADED`, so
+    /// each waits for its chunk to finish loading) and goes below zero, its
+    /// timeout + 1 counted ticks after it was placed.
     pub fn tick_portal(&mut self, mut can_expire: impl FnMut(&PortalTicket) -> bool) {
-        self.portal.retain_mut(|t| {
+        let mut tick = |t: &mut PortalTicket| {
             if !can_expire(t) {
                 return true;
             }
             // `Ticket.decreaseTicksLeft`: a long, which wraps.
             t.ticks_left = t.ticks_left.wrapping_sub(1);
             t.ticks_left >= 0
-        });
+        };
+        self.portal.retain_mut(&mut tick);
+        self.ender_pearl.retain_mut(tick);
     }
-    /// While one is held, it keeps its level active (`shouldKeepDimensionActive`).
+    /// The `PORTAL` tickets, which `chunk_tickets.dat` saves.
     pub fn portal_tickets(&self) -> &[PortalTicket] {
         &self.portal
     }
+    /// The `ENDER_PEARL` tickets.
+    pub fn ender_pearl_tickets(&self) -> &[PortalTicket] {
+        &self.ender_pearl
+    }
+    /// The `PORTAL` and `ENDER_PEARL` tickets, each with its chunk and level.
+    pub fn timed_tickets(&self) -> impl Iterator<Item = &PortalTicket> {
+        self.timed()
+    }
+    /// While a `PORTAL` or `ENDER_PEARL` ticket is held, it keeps its level
+    /// active (`TicketType.shouldKeepDimensionActive`: flag 8 on both).
+    pub fn keeps_dimension_active(&self) -> bool {
+        !self.portal.is_empty() || !self.ender_pearl.is_empty()
+    }
 }
 
-/// The chunks holding an `ENDER_PEARL` ticket: those of the thrown ender
-/// pearls in `projectiles` whose owner is a player `owner_online` resolves
-/// as online. `ThrownEnderpearl.tick` places the ticket from the pearl's own
-/// tick (and again on a chunk change), so a live pearl holds its chunk for
-/// as long as it waits; a mob's or an owner's-less pearl and an offline
-/// owner's pearl place none. Sorted and deduplicated, like the other
-/// ticket sources.
-pub fn ender_pearl_ticket_chunks<'a>(
-    projectiles: impl Iterator<Item = &'a crate::projectiles::Projectile>,
-    owner_online: impl Fn(&crate::projectiles::Projectile) -> bool,
-) -> Vec<(i32, i32)> {
-    let mut chunks: Vec<(i32, i32)> = projectiles
-        .filter(|p| {
-            matches!(p.kind, crate::projectiles::ProjectileKind::EnderPearl)
-                && p.owner == Some(crate::mobs::Who::Player)
-                && owner_online(p)
-        })
-        .map(|p| {
-            (
-                (p.position.x.floor() as i32) >> 4,
-                (p.position.z.floor() as i32) >> 4,
-            )
-        })
-        .collect();
-    chunks.sort_unstable();
-    chunks.dedup();
-    chunks
+/// `TicketStorage.addTicket` of a timed ticket: one of the same type and
+/// level already on the chunk only starts its timeout again.
+fn add_timed(tickets: &mut Vec<PortalTicket>, ticket: PortalTicket, timeout: i64) {
+    match tickets
+        .iter_mut()
+        .find(|t| t.chunk == ticket.chunk && t.level == ticket.level)
+    {
+        Some(t) => t.ticks_left = timeout,
+        None => tickets.push(ticket),
+    }
 }
 
 /// How far a ticket of `level` reaches with levels of `FULL` or
@@ -744,7 +732,6 @@ fn random_bounds(s: &Sources) -> Option<(i32, i32, i32, i32)> {
         .iter()
         .map(|&p| (p, sim))
         .chain(s.forced.iter().map(|&f| (f, 0)))
-        .chain(s.ender_pearls.iter().map(|&f| (f, 0)))
         .chain(
             s.portal
                 .iter()
@@ -786,11 +773,6 @@ fn compute(s: &Sources, recording: bool) -> Map {
         .iter()
         .map(|&p| (p, reach))
         .chain(s.forced.iter().map(|&f| (f, 1 + i32::from(recording))))
-        .chain(
-            s.ender_pearls
-                .iter()
-                .map(|&f| (f, ticket_radius(ENDER_PEARL_LEVEL, recording))),
-        )
         .chain(
             s.portal
                 .iter()
@@ -851,15 +833,6 @@ fn compute(s: &Sources, recording: bool) -> Map {
             for dx in -r..=r {
                 let level = base + dx.abs().max(dz.abs());
                 lower(cx + dx, cz + dz, level, level);
-            }
-        }
-    }
-    for &(fx, fz) in &s.ender_pearls {
-        let r = ticket_radius(ENDER_PEARL_LEVEL, recording);
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let level = ENDER_PEARL_LEVEL + dx.abs().max(dz.abs());
-                lower(fx + dx, fz + dz, level, level);
             }
         }
     }
@@ -926,15 +899,6 @@ fn compute_sparse(s: &Sources) -> FxHashMap<(i32, i32), (u8, u8)> {
             for dx in -r..=r {
                 let level = base + dx.abs().max(dz.abs());
                 lower((cx + dx, cz + dz), level, level);
-            }
-        }
-    }
-    for &(fx, fz) in &s.ender_pearls {
-        let r = ticket_radius(ENDER_PEARL_LEVEL, recording);
-        for dz in -r..=r {
-            for dx in -r..=r {
-                let level = ENDER_PEARL_LEVEL + dx.abs().max(dz.abs());
-                lower((fx + dx, fz + dz), level, level);
             }
         }
     }
@@ -1054,7 +1018,6 @@ mod tests {
                     let s = Sources {
                         players: vec![(0, 0)],
                         forced: if combo >= 1 { vec![(50, 0)] } else { vec![] },
-                        ender_pearls: Vec::new(),
                         portal: if combo >= 2 {
                             vec![((0, 50), 30)]
                         } else {
@@ -1096,7 +1059,6 @@ mod tests {
         t.update(Some(Sources {
             players: players.to_vec(),
             forced: forced.to_vec(),
-            ender_pearls: Vec::new(),
             portal: Vec::new(),
             dragon: None,
             viewed: Vec::new(),
@@ -1191,59 +1153,6 @@ mod tests {
         assert!(l.entity_ticking_at(-1600, 112) && !l.block_ticking_at(-1617, 112));
     }
 
-    /// `ThrownEnderpearl.tick`: a player-owned pearl whose owner is online
-    /// holds an `ENDER_PEARL` ticket (level 31) on its chunk - the chunk
-    /// entity ticks, its neighbours only block tick - and a mob's pearl, an
-    /// owner's-less one and an offline owner's place none.
-    #[test]
-    fn an_ender_pearl_holds_its_chunk_while_its_owner_is_online() {
-        use crate::projectiles::{Projectile, ProjectileKind};
-        use horizon_core::geometry::Vec3;
-        let pearl = |owner, guest, x, z| {
-            let mut p = Projectile::new(ProjectileKind::EnderPearl, Vec3::new(x, 70.0, z), owner);
-            p.guest = guest;
-            p
-        };
-        let snowball = {
-            let mut p = pearl(Some(crate::mobs::Who::Player), Some(2), -0.5, -17.5);
-            p.kind = ProjectileKind::Snowball;
-            p
-        };
-        let projectiles = vec![
-            pearl(Some(crate::mobs::Who::Player), Some(2), 168.5, -39.5),
-            pearl(Some(crate::mobs::Who::Mob(7)), Some(2), 168.5, -39.5),
-            pearl(Some(crate::mobs::Who::Player), Some(9), 328.5, 8.5),
-            pearl(None, None, 488.5, 8.5),
-            snowball,
-            pearl(Some(crate::mobs::Who::Player), Some(2), -0.5, -17.5),
-        ];
-        let chunks = ender_pearl_ticket_chunks(projectiles.iter(), |p| p.guest == Some(2));
-        assert_eq!(chunks, vec![(-1, -2), (10, -3)]);
-        let s = Sources {
-            ender_pearls: chunks,
-            ..Sources::default()
-        };
-        let mut t = ChunkTickets::default();
-        t.update(Some(s.clone()));
-        let l = t.levels();
-        assert!(l.entity_ticking(10, -3) && l.random_ticking(10, -3));
-        assert!(!l.entity_ticking(11, -3) && l.block_ticking(11, -2));
-        assert!(!l.block_ticking(12, -3) && !l.loaded_ticking(12, -3));
-        assert!(!l.entity_ticking(20, 0));
-        for recording in [false, true] {
-            let tiled = Map::Tiled(Tiled::new(&s, recording));
-            let grid = compute(&s, recording);
-            for z in -6..=0 {
-                for x in 7..=13 {
-                    assert_eq!(tiled.get(x, z), grid.get(x, z), "{x} {z} {recording}");
-                }
-            }
-        }
-        let mut seen = Vec::new();
-        t.visit_direct_tickets((10, -3), |kind, level| seen.push((kind, level)));
-        assert_eq!(seen, vec![("ender_pearl", ENDER_PEARL_LEVEL)]);
-    }
-
     #[test]
     fn no_tickets_tick_nothing_and_no_sources_everything() {
         let none = levels(&[], &[], 10, 10);
@@ -1265,7 +1174,6 @@ mod tests {
             Some(Sources {
                 players: vec![(12, 0)],
                 forced: Vec::new(),
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 dragon,
                 viewed: Vec::new(),
@@ -1299,7 +1207,6 @@ mod tests {
             Some(Sources {
                 players,
                 forced: Vec::new(),
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 dragon: None,
                 viewed: Vec::new(),
@@ -1342,7 +1249,6 @@ mod tests {
             let s = Sources {
                 players,
                 forced,
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 // Tiled maps hold the arena too.
                 dragon: (case % 3 == 0).then(|| (next(spread), next(spread))),
@@ -1394,7 +1300,6 @@ mod tests {
             Some(Sources {
                 players: vec![(60, 40), (80, 80)],
                 forced: vec![(-30, 17)],
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 dragon: Some((0, 0)),
                 viewed: Vec::new(),
@@ -1447,7 +1352,6 @@ mod tests {
             let sources = Sources {
                 players: players.clone(),
                 forced: forced.clone(),
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 dragon: (next(4) == 0).then(|| at(&mut next)),
                 viewed: Vec::new(),
@@ -1524,11 +1428,38 @@ mod tests {
         assert!(!l.block_ticking(41, 0));
     }
 
+    /// `placeEnderPearlTicket`'s `ENDER_PEARL` ticket of radius 2 (level 31): the
+    /// pearl's chunk entity ticks, its neighbours block tick; it holds the
+    /// level active for 41 counted ticks (timeout 40) and is not saved.
+    #[test]
+    fn an_ender_pearl_ticket_entity_ticks_its_chunk_for_forty_ticks() {
+        let mut t = ChunkTickets::default();
+        t.add_ender_pearl((100, -7));
+        t.update(Some(Sources::default()));
+        let l = t.levels();
+        assert!(l.entity_ticking(100, -7) && !l.entity_ticking(101, -7));
+        assert!(l.block_ticking(101, -6) && !l.block_ticking(102, -7));
+        assert!(
+            t.portal_tickets().is_empty(),
+            "chunk_tickets.dat saves none"
+        );
+        assert!(t.keeps_dimension_active());
+        // Not yet loaded: the timeout waits.
+        t.tick_portal(|_| false);
+        for _ in 0..40 {
+            t.tick_portal(|_| true);
+        }
+        assert!(t.keeps_dimension_active(), "40 counted ticks in");
+        t.tick_portal(|_| true);
+        assert!(!t.keeps_dimension_active(), "gone at the 41st");
+        t.update(Some(Sources::default()));
+        assert!(!t.levels().block_ticking(100, -7));
+    }
+
     fn one_player(chunk: (i32, i32), view: i32, simulation: i32) -> Option<Sources> {
         Some(Sources {
             players: vec![chunk],
             forced: Vec::new(),
-            ender_pearls: Vec::new(),
             portal: Vec::new(),
             dragon: None,
             viewed: Vec::new(),
@@ -1648,7 +1579,6 @@ mod tests {
         t.update(Some(Sources {
             players: Vec::new(),
             forced: vec![(10, 10)],
-            ender_pearls: Vec::new(),
             portal: Vec::new(),
             dragon: None,
             viewed: Vec::new(),
@@ -1690,7 +1620,6 @@ mod tests {
                 forced: (0..case % 3)
                     .map(|_| (next(spread), next(spread)))
                     .collect(),
-                ender_pearls: Vec::new(),
                 portal: (0..case % 2)
                     .map(|_| ((next(spread), next(spread)), PORTAL_LEVEL))
                     .collect(),
@@ -1751,7 +1680,6 @@ mod tests {
             let s = Sources {
                 players: at.clone(),
                 forced: Vec::new(),
-                ender_pearls: Vec::new(),
                 portal: Vec::new(),
                 dragon: None,
                 viewed: Vec::new(),
@@ -1835,7 +1763,6 @@ mod tiled_tests {
                     .chain([(15, -16), (16, -15)])
                     .collect(),
                 forced: (0..case % 4).map(|_| (next(100), next(100))).collect(),
-                ender_pearls: Vec::new(),
                 // Saved tickets keep any level: these reach from no chunk to
                 // past a tile.
                 portal: (0..case % 5)
