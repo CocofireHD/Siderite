@@ -1,0 +1,13 @@
+name: labeler
+on:
+  - pull_request_target
+jobs:
+  label:
+    permissions:
+      contents: read
+      pull-requests: write
+    runs-on: ubuntu-latest
+    steps:
+      # Labels the PR from the paths it changes (.github/labeler.yml). It never checks out
+      # the PR's code.
+      - uses: actions/labeler@v5
