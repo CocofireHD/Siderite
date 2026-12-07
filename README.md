@@ -1,91 +1,124 @@
-<p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">
-    <img src="docs/media/readme/title-light.png" alt="Horizon" width="320">
-  </picture>
-</p>
+# Horizon Server
 
-<p align="center">
-  <b>Minecraft 26.3, rewritten from scratch in Rust.</b><br>
-  Play on existing worlds and servers.
-</p>
+A dedicated Minecraft: Java Edition **26.3** server written in Rust: one native program, no Java, no
+launcher. Vanilla 26.3 clients join it as they join a vanilla server.
 
-<p align="center">
-  <a href="https://playhorizon.dev/download"><img src="docs/media/readme/download-button.png" alt="Download the Horizon launcher for Windows, macOS and Linux" width="400"></a><br>
-  <sub>You need your own copy of Minecraft: Java Edition.</sub>
-</p>
+This repository is a **server-only fork** of [Horizon](https://github.com/horizon-rust/horizon): the
+desktop launcher and client builds are not part of it, and it adds server packaging (install scripts,
+Docker, Pterodactyl, systemd), a public README and benchmarks. It is **not** affiliated with Mojang,
+Microsoft, or the Horizon Team. See [NOTICE.md](NOTICE.md) and [LICENSE](LICENSE)
+(LGPL-3.0-or-later).
 
-<p align="center">
-  <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
-  <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
-  <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
-  <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
-</p>
+> **Not a Paper/Bukkit replacement.** Java plugins do not run here. Horizon has its own native mod
+> system (Rust/WASM); see [docs/paper-ledger.md](docs/paper-ledger.md).
 
-<p align="center">
-  <img src="docs/media/readme/hero-lookout.webp" alt="A player's view from a wooden lookout over a village: a friend in diamond armour sneaks at the edge while a creeper flashes white behind her, another friend rides a horse between the houses below, and forest, snowy peaks and the sea run to the horizon" width="100%">
-</p>
+> **You need your own Minecraft: Java Edition.** Nothing of Mojang's is shipped: the server reads game
+> data prepared from your own copy (see [Setup](#setup)).
 
-<p align="center">
-  <img src="docs/media/readme/signs.webp" alt="Three wooden signs: 3.5x faster start than modded Java, 38 percent more FPS than Java with Sodium, and a mod API to port your mods to Rust" width="100%">
-</p>
+## What you get
 
-<p align="center">
-  <sub>*Against Java Edition with Sodium, Lithium, FerriteCore and ImmediatelyFast on a Ryzen 7 9800X3D with an RTX 5080. More computers on the <a href="https://playhorizon.dev/benchmarks">benchmarks page</a>.</sub>
-</p>
+- **Vanilla 26.3 gameplay**: survival, creative, hardcore, all dimensions, mobs, villagers, redstone.
+- **`horizon-server`**: a supervisor with `server.toml`, a CLI, a web panel, a control API, RCON, GS4
+  query, backups/restore, a service installer and an MCP server for AI agents.
+- **`horizon-engine`**: the headless game engine it runs (the game is the server, no local player).
+- **Hosting-ready**: Dockerfile, Pterodactyl egg, AMP template, systemd/launchd/Windows-task install.
 
-<h2 align="center">What you get</h2>
+## Requirements
 
-- **Vanilla Minecraft:** survival, creative and hardcore in every dimension, with the same terrain, mobs, villagers and redstone. Your saves open as they are.
-- **Multiplayer:** play on vanilla and Horizon servers or over LAN, or share your world with friends by invite code. You can [host a server](https://playhorizon.dev/docs/hosting) too.
-- **Mods:** Horizon's own mod system, with mods like zoom and a minimap, and shader packs. Browse the [catalogue](https://playhorizon.dev/mods) or [make a mod](https://playhorizon.dev/docs/make-a-mod).
-- **Beyond vanilla:** terrain up to 1,024 chunks away, HDR, controller support, graphics presets and dynamic lights.
-- **Dedicated server:** Server software for high performance, low memory usage, and near instant startup. See [the server benchmark](docs/performance/server-vs-vanilla.md).
+- Your own **Minecraft: Java Edition 26.3** (to prepare game data) and **Java 25** (only for that
+  preparation step).
+- To build: **Rust 1.95+**. To run: a 64-bit Linux, macOS or Windows machine.
 
-<h2 align="center">What you need</h2>
+## Setup
 
-- **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. It builds them from the game you bought, so install version 26.3 and start it once.
-- **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
+### 1. Build (or install)
 
-<h2 align="center">Made by the Horizon Team</h2>
+From this repository:
 
-<table align="center">
-  <tr>
-    <td align="center" width="140"><a href="https://github.com/kacpherek"><img src="https://github.com/kacpherek.png?size=160" width="80" alt="Kacper"><br><b>Kacper</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/Online5277"><img src="https://github.com/Online5277.png?size=160" width="80" alt="Cosmic"><br><b>Cosmic</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/levzzz5154"><img src="https://github.com/levzzz5154.png?size=160" width="80" alt="levzzz"><br><b>levzzz</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/rdbtCVS"><img src="https://github.com/rdbtCVS.png?size=160" width="80" alt="rdbt"><br><b>rdbt</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/dezer-x"><img src="https://github.com/dezer-x.png?size=160" width="80" alt="Anthony S"><br><b>Anthony S</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/NikitaMGrimm"><img src="https://github.com/NikitaMGrimm.png?size=160" width="80" alt="Nikita"><br><b>Nikita</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/ludovic111"><img src="https://github.com/ludovic111.png?size=160" width="80" alt="Ludovic Marie"><br><b>Ludovic Marie</b></a><br><sub>Founder</sub></td>
-  </tr>
-</table>
+```sh
+./install.sh          # Linux/macOS: builds and installs into ~/.local/bin
+```
+```powershell
+.\install.ps1         # Windows
+```
 
-<p align="center">
-  <sub>and everyone who has contributed</sub><br><br>
-  <a href="https://github.com/horizon-rust/horizon/graphs/contributors"><img src="https://contrib.rocks/image?repo=horizon-rust/horizon&max=72&columns=12" alt="Everyone who has contributed to Horizon"></a>
-</p>
+Or build by hand:
 
-<p align="center">
-  <a href="https://blacksmith.sh"><img src="docs/media/readme/blacksmith.png" alt="CI powered by Blacksmith" width="280"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://coderabbit.link/horizon">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/coderabbit-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/readme/coderabbit-light.png">
-      <img src="docs/media/readme/coderabbit-light.png" alt="Code reviews by CodeRabbit" width="220">
-    </picture>
-  </a>
-</p>
+```sh
+cargo build --release -p horizon-server -p horizon-game --no-default-features --bin horizon-client
+# horizon-server and horizon-client are in target/release/
+# put horizon-client beside horizon-server as horizon-engine (or set engine.path)
+```
 
-<p align="center">
-  <a href="docs/native-client.md#run-from-a-checkout"><b>Build guide</b></a> ·
-  <a href="docs/README.md"><b>Developer docs</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
-  <a href="GOVERNANCE.md"><b>Governance</b></a> ·
-  <a href="https://opencollective.com/horizonrust"><b>Sponsor</b></a>
-</p>
+Docker: `docker build -f packaging/server/Dockerfile -t horizon-server .`
+Pterodactyl: import `packaging/server/pterodactyl-egg-standalone.json`.
 
-<sub>Horizon is released under the [GNU LGPL, version 3 or later](LICENSE), for the project's original work. Code merged before the move from MIT stays available under the [MIT licence](LICENSES/MIT.txt). Dependencies keep their own licences, see the [notices](THIRD_PARTY_NOTICES.md). Founded by [Ludovic Marie](https://lu4ovic.com) and built by the Horizon Team and [its contributors](https://github.com/horizon-rust/horizon/graphs/contributors). You can support it on [Open Collective](https://opencollective.com/horizonrust) (fiscally hosted by [Open Source Collective](https://opencollective.com/opensource)), where every income and expense is public.</sub>
+### 2. Prepare the game files
 
-<sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB; its code and assets belong to Mojang and Microsoft under the [Minecraft EULA](https://www.minecraft.net/en-us/eula).</sub>
+On the machine that has your Minecraft 26.3 installed:
+
+```sh
+horizon-prepare --prepare --server-jar /path/to/26.3/server.jar
+```
+
+Copy the prepared `26.3` folder into `resources/` in the server folder (or run
+`horizon-server import-resources DIR`). This step needs Java 25.
+
+### 3. Start
+
+```sh
+mkdir my-server && cd my-server
+horizon-server init      # EULA, world, port, whitelist, operator
+horizon-server run       # foreground console; Ctrl-C stops it cleanly
+```
+
+Players join at `your-address:25565`. `horizon-server status` shows TPS, players and memory.
+
+## Configuration
+
+One file, `server.toml` (the server writes vanilla's `server.properties` from it). Full reference:
+[docs/hosting.md](docs/hosting.md). Highlights:
+
+```toml
+[server]
+motd = "A Minecraft Server"
+port = 25565
+max_players = 20
+online_mode = true
+
+[engine]
+low_memory = false
+parallel_tick = false
+
+[backups]
+every = "6h"
+```
+
+## Benchmarks
+
+See [BENCHMARKS.md](BENCHMARKS.md). In short, on this project's own measurements the server holds
+**20 TPS** with a handful of bots while using a few hundred MB of RAM, and the project's documented
+comparison against vanilla/Paper/Fabric+Lithium is in
+[docs/performance/](docs/performance/). These numbers are from the maintainers' machines, not a
+lab; reproduce them with `tools/server_bench.py`.
+
+## Honest limits
+
+- **Not a Paper/Bukkit server**: no Java plugins; native mods only, and their API is still growing.
+- **Work in progress**: `accept_older_clients` (26.2 translation), console dimension teleports,
+  full management-protocol coverage, live config reload.
+- **Gameplay parity gaps** exist (e.g. sculk vibration, some dispenser behaviours, primed TNT and
+  hopper cooldowns not saved). See [docs/parity/](docs/parity/) and [KNOWN-GAPS.md](KNOWN-GAPS.md).
+- **No published release yet** in this fork: build from source or from the Dockerfile.
+
+## Documentation
+
+- [docs/hosting.md](docs/hosting.md) - the owner's guide: settings, commands, panel, backups, Docker.
+- [docs/server.md](docs/server.md) - the server's design.
+- [docs/api/server-reference.md](docs/api/server-reference.md) - every command, `server.toml` key and API route.
+- [docs/anticheat.md](docs/anticheat.md), [docs/pvp.md](docs/pvp.md), [docs/chat-filter.md](docs/chat-filter.md).
+
+## License
+
+[LGPL-3.0-or-later](LICENSE). Minecraft is a trademark of Mojang Studios. This project is not
+affiliated with Mojang, Microsoft, or the Horizon Team.

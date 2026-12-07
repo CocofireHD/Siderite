@@ -230,6 +230,12 @@ impl Game<'_> {
             .guest(attacker)
             .map(|a| (a.entity_id, self.player_text(&a.name, a.uuid)))?;
         let attack = self.attack_of(attacker_id);
+        // The attacker's held stack for `DamageSource.getWeaponItem`, read before
+        // the victim's body is swapped in.
+        let attacker_held = host
+            .hub
+            .guest(attacker)
+            .and_then(|g| g.inventory.get(g.selected).cloned().flatten());
         let land = |g: &mut Self| {
             g.with_attack(attack.clone(), |g| {
                 g.combat.player_attacker = Some((s.from, s.disable_blocking));
@@ -241,8 +247,11 @@ impl Game<'_> {
                 );
                 let health = |g: &Self| g.player.as_ref().map_or(0.0, |p| p.health.health());
                 let old_health = health(g);
+                let weapon = attacker_held.as_ref().and_then(|stack| g.pvp_armor_weapon(stack));
+                g.combat.pending_armor_weapon = weapon;
                 let hurt =
                     s.deals_damage && { g.mob_hits_player(s.amount, s.from, "minecraft:spear") };
+                g.combat.pending_armor_weapon = None;
                 g.combat.player_attacker = None;
                 // causeExtraKnockback: a push of 0.4, then the weapon's Knockback,
                 // whether or not the hurt went through.

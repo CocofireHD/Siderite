@@ -4214,7 +4214,11 @@ impl Game<'_> {
         let mut default_push: Option<([f64; 2], HurtSource<'_>)> = None;
         let events_before = self.player.as_ref().map_or(0, |p| p.events.len());
         let damage_outcome = if let Some(id) = self.health_resources.damage.id(damage_type) {
-            let weapon = self.player_armor_weapon(attacker, projectile);
+            let weapon = self
+                .combat
+                .pending_armor_weapon
+                .take()
+                .or_else(|| self.player_armor_weapon(attacker, projectile));
             self.hurt_player_equipment(
                 id,
                 amount,

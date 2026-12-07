@@ -1865,3 +1865,86 @@ fn crash_teardown_keeps_every_player_a_swap_still_displaces() {
         game.leave_guest(outer);
     });
 }
+
+/// Breach on the mace a guest swings thins another guest's armour too
+/// (`DamageSource.getWeaponItem`): the same blow takes more health with it.
+#[test]
+#[ignore = "daily"]
+fn breach_on_a_guests_mace_thins_another_guests_armour() {
+    let taken = |breach: u32| {
+        let mut taken = 0.0;
+        with_guests(|game| {
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |guest| {
+                    let mut mace = horizon_client::items::ItemStack::new("minecraft:mace", 1);
+                    if breach > 0 {
+                        mace.enchant("minecraft:breach", breach);
+                    }
+                    guest.inventory[guest.selected] = Some(mace);
+                })
+                .unwrap();
+            let mut victim =
+                horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(3.0, 64.0, 5.0))
+                    .unwrap();
+            victim.entity_id = 13;
+            game.lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(13, |guest| {
+                    guest.motion = Some(Box::new(victim));
+                    guest.loaded = true;
+                    guest.load_timeout = 0;
+                })
+                .unwrap();
+            game.as_guest(13, |g| {
+                use horizon_client::command::args::GameMode;
+                g.set_game_mode(GameMode::Creative);
+                g.set_game_mode(GameMode::Survival);
+            })
+            .unwrap();
+            game.as_guest(13, |g| {
+                let p = g.player.as_mut().unwrap();
+                let key = p.attributes.key("minecraft:armor").expect("armor key");
+                let handle = p
+                    .attributes
+                    .get_instance(Some(key))
+                    .unwrap()
+                    .expect("armor instance");
+                p.attributes
+                    .edit(&handle, |v, observer| v.set_base_value(20.0, observer))
+                    .unwrap();
+            })
+            .unwrap();
+            let health = |g: &super::Game<'_>| {
+                g.lan
+                    .as_ref()
+                    .unwrap()
+                    .hub
+                    .guest(13)
+                    .unwrap()
+                    .motion
+                    .as_ref()
+                    .unwrap()
+                    .health
+                    .health()
+            };
+            let before = health(game);
+            assert!(game.pvp_land(
+                super::lan_pvp::Victim::Guest(13),
+                &super::lan_pvp::Strike::test_blow_with(12, 6.0),
+            ));
+            taken = before - health(game);
+        });
+        taken
+    };
+    let plain = taken(0);
+    let breached = taken(4);
+    assert!(
+        breached > plain * 1.5,
+        "breach 4 took {breached} health, without it {plain}"
+    );
+}

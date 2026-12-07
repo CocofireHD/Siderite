@@ -105,6 +105,12 @@ impl Strike {
             ignite: 0.0,
         }
     }
+    /// A blow by guest `attacker` of `amount`, for the tests that need more than 1.
+    pub(super) fn test_blow_with(attacker: u32, amount: f32) -> Self {
+        let mut blow = Self::test_blow(attacker);
+        blow.amount = amount;
+        blow
+    }
 }
 
 /// The attacker's pre-hit inputs retained until a sweep's actual victim is in place.
@@ -410,6 +416,12 @@ impl Game<'_> {
         let attacker_id = self.player.as_ref().map_or(0, |p| p.entity_id);
         // Taken here, before the victim is swapped in, so the attacker's hands are found.
         let attack = self.attack_of(attacker_note.as_ref().map_or(attacker_id, |(id, _)| *id));
+        // The attacker's held stack for `DamageSource.getWeaponItem`: the victim's
+        // body is swapped in below, so it is read now.
+        let attacker_held = s
+            .attacker
+            .and_then(|conn| host.hub.guest(conn))
+            .and_then(|g| g.inventory.get(g.selected).cloned().flatten());
         let land = |g: &mut Self| {
             g.with_attack(attack.clone(), |g| {
                 g.combat.player_attacker = Some((s.from, s.disable_blocking));
@@ -421,8 +433,11 @@ impl Game<'_> {
                         s.item.clone(),
                     );
                 }
+                let weapon = attacker_held.as_ref().and_then(|stack| g.pvp_armor_weapon(stack));
+                g.combat.pending_armor_weapon = weapon;
                 let hurt =
                     g.mob_hits_player_from(s.amount, s.from, "minecraft:player_attack", s.creative);
+                g.combat.pending_armor_weapon = None;
                 g.combat.player_attacker = None;
                 let (strength, xd, zd) = s.knockback;
                 if hurt && strength > 0.0 {

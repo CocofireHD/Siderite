@@ -1,0 +1,112 @@
+{
+    "_comment": "Minimal stripped Horizon server egg (Minecraft Java Edition 26.3, native Rust, no Java, no launcher, no mods bundle, no client). Build the two binaries first (see README.md): horizon-server + horizon-engine. Nothing of Mojang's is downloaded or shipped: upload your prepared 26.3 game files to resources/.",
+    "meta": {
+        "version": "PTDL_v2",
+        "update_url": null
+    },
+    "exported_at": "2026-12-05T00:00:00+00:00",
+    "name": "Horizon (minimal server)",
+    "author": "horizon-rust@users.noreply.github.com",
+    "description": "Stripped Horizon server: horizon-server + horizon-engine, one native program pair, no Java, no launcher. Prepare game files from your own Minecraft 26.3 copy and upload them to resources/.",
+    "features": [],
+    "docker_images": {
+        "Debian": "ghcr.io/ptero-eggs/yolks:debian"
+    },
+    "file_denylist": [],
+    "startup": "sh ./horizon-start.sh",
+    "config": {
+        "files": "{}",
+        "startup": "{\n    \"done\": \")! For help, type \"\n}",
+        "logs": "{}",
+        "stop": "stop"
+    },
+    "scripts": {
+        "installation": {
+            "script": "#!/bin/bash\n# Minimal stripped Horizon server. Expects a prebuilt tarball at $HORIZON_ARCHIVE_URL containing horizon-server + horizon-engine (Linux x86_64), or a local file uploaded as $HORIZON_ARCHIVE.\n# Nothing of Mojang's is downloaded. Upload prepared 26.3 game files to resources/ afterwards.\nset -eu\nDIR=\"${HORIZON_INSTALL_DIR:-/mnt/server}\"\nmkdir -p \"$DIR\"\ncd \"$DIR\"\nTMP=$(mktemp -d)\ntrap 'rm -rf \"$TMP\"' EXIT\nif [ -n \"${HORIZON_ARCHIVE:-}\" ]; then\n  ARCHIVE=\"$HORIZON_ARCHIVE\"\nelse\n  : \"${HORIZON_ARCHIVE_URL:?set HORIZON_ARCHIVE_URL to a tarball with horizon-server + horizon-engine, or upload HORIZON_ARCHIVE}\"\n  command -v curl >/dev/null || { echo 'curl is needed' >&2; exit 1; }\n  ARCHIVE=\"$TMP/horizon.tar.gz\"\n  curl -fL --progress-bar -o \"$ARCHIVE\" \"$HORIZON_ARCHIVE_URL\"\nfi\ntar -xzf \"$ARCHIVE\" -C \"$TMP\" --strip-components=1\n[ -x \"$TMP/horizon-server\" ] || { echo 'archive holds no horizon-server' >&2; exit 1; }\n[ -x \"$TMP/horizon-engine\" ] || { echo 'archive holds no horizon-engine' >&2; exit 1; }\nrm -rf \"$DIR/horizon\"\nmkdir -p \"$DIR/horizon\" \"$DIR/resources\"\ncp \"$TMP/horizon-server\" \"$TMP/horizon-engine\" \"$DIR/horizon/\"\nchmod +x \"$DIR/horizon/horizon-server\" \"$DIR/horizon/horizon-engine\"\ncat > \"$DIR/horizon-start.sh\" <<'START'\n#!/bin/sh\ncd \"$(dirname \"$0\")\" || exit 1\nif [ ! -f server.toml ]; then\n  ./horizon/horizon-server init --yes --port \"${SERVER_PORT:-25565}\" || exit 1\nfi\nsed -i \"s/^port = .*/port = ${SERVER_PORT:-25565}/\" server.toml\nexec ./horizon/horizon-server run\nSTART\nchmod +x \"$DIR/horizon-start.sh\"\necho \"Installed minimal Horizon. Upload prepared Minecraft 26.3 game files to resources/, set HORIZON_EULA=true, start.\"\n",
+            "container": "ghcr.io/ptero-eggs/installers:debian",
+            "entrypoint": "bash"
+        }
+    },
+    "variables": [
+        {
+            "name": "Accept the Minecraft EULA",
+            "description": "true accepts the Minecraft EULA. The first start fails until it is true.",
+            "env_variable": "HORIZON_EULA",
+            "default_value": "false",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "Prebuilt archive URL",
+            "description": "URL of a tarball containing horizon-server + horizon-engine (Linux x86_64), built from this stripped repo. Read at install/reinstall only.",
+            "env_variable": "HORIZON_ARCHIVE_URL",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string",
+            "field_type": "text"
+        },
+        {
+            "name": "World name",
+            "description": "The world's folder name. Read on the first start only.",
+            "env_variable": "HORIZON_WORLD",
+            "default_value": "world",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "World seed",
+            "description": "The world's seed; empty picks a random one. Read on the first start only.",
+            "env_variable": "HORIZON_SEED",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:64",
+            "field_type": "text"
+        },
+        {
+            "name": "Whitelist",
+            "description": "true turns the whitelist on, as in vanilla. Read on the first start only.",
+            "env_variable": "HORIZON_WHITELIST",
+            "default_value": "true",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        },
+        {
+            "name": "Whitelisted players",
+            "description": "Names separated by commas, added to the whitelist. Read on the first start only.",
+            "env_variable": "HORIZON_PLAYERS",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:512",
+            "field_type": "text"
+        },
+        {
+            "name": "Operator",
+            "description": "A player to make an operator. Read on the first start only.",
+            "env_variable": "HORIZON_OP",
+            "default_value": "",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "nullable|string|max:16",
+            "field_type": "text"
+        },
+        {
+            "name": "Online mode",
+            "description": "true checks players' Minecraft accounts, as vanilla's online mode does. Read on the first start only.",
+            "env_variable": "HORIZON_ONLINE",
+            "default_value": "true",
+            "user_viewable": true,
+            "user_editable": true,
+            "rules": "required|string|in:true,false",
+            "field_type": "text"
+        }
+    ]
+}

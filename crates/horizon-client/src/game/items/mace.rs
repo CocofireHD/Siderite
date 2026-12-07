@@ -297,6 +297,22 @@ impl Game<'_> {
             is_direct: true,
         })
     }
+    /// `DamageSource.getWeaponItem` of a player's blow on another player: the
+    /// attacker's held stack, when its `armor_effectiveness` enchantments
+    /// (Breach) can thin the victim's armour. `player_armor_weapon` only reads
+    /// a mob's hand; a player's is the guest's own inventory.
+    pub(super) fn pvp_armor_weapon(&self, stack: &ItemStack) -> Option<ArmorWeapon> {
+        let enchantments = world_stations!(self).enchantments.clone();
+        if !enchantments.has_component(stack, "minecraft:armor_effectiveness") {
+            return None;
+        }
+        Some(ArmorWeapon {
+            stack: stack.clone(),
+            enchantments,
+            attacker: "minecraft:player".into(),
+            is_direct: true,
+        })
+    }
     /// `LivingEntity.hurtServer` of the mob at `index` by the player's hit:
     /// the weapon's `armor_effectiveness` enchantments (Breach) thin its armor.
     pub(super) fn hurt_by_player(&mut self, index: usize, amount: f32, source: Damage) -> bool {

@@ -3678,6 +3678,62 @@ mod tests {
         assert!(!pipeline.identity_end_surface(ChunkPos::new(0, 0)));
     }
 
+    /// The End's chunks hold End biomes only, so its natural spawn lists (endermen only)
+    /// apply there and no overworld mob's does.
+    #[test]
+    fn end_chunks_hold_only_end_biomes() {
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3")
+            });
+        if !root.join("worldgen/world_presets.json").exists() {
+            eprintln!("skipping: no worldgen bundle at {}", root.display());
+            return;
+        }
+        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
+        let settings: Value = serde_json::from_str(&data.settings["minecraft:end"]).unwrap();
+        let mut pipeline = Pipeline::new(
+            data.clone(),
+            12345,
+            LegacyRandom::new(12345),
+            &preset["dimensions"]["minecraft:the_end"]["generator"],
+            &settings,
+            false,
+            None,
+            None,
+        )
+        .unwrap();
+        let mut worker = OverworldGenerator::for_world(
+            data.clone(),
+            12345,
+            "minecraft:normal",
+            "minecraft:the_end",
+            false,
+        )
+        .unwrap()
+        .worker();
+        for pos in [ChunkPos::new(0, 0), ChunkPos::new(128, 128)] {
+            let generated = pipeline.generate(&mut worker.state, pos).unwrap();
+            for (x, y, z) in [(0, 64, 0), (8, 100, 8), (12, 70, 4)] {
+                let biome = generated.biome_at(pos.x * 16 + x, y, pos.z * 16 + z);
+                assert!(
+                    matches!(
+                        biome,
+                        "minecraft:the_end"
+                            | "minecraft:end_highlands"
+                            | "minecraft:end_midlands"
+                            | "minecraft:small_end_islands"
+                            | "minecraft:end_barrens"
+                    ),
+                    "an End chunk at {pos:?} holds {biome}"
+                );
+            }
+        }
+    }
+
     #[test]
     #[ignore = "daily"]
     fn uniform_surface_biomes_preserve_zoom_and_missing_corner_errors() {

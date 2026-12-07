@@ -138,6 +138,7 @@ fn a_mob_bounces_off_a_bouncy_block_and_not_off_stone() {
     let suffocation =
         crate::mobs::suffocation::bind(collision.clone(), &motion.causes_suffocation).unwrap();
     let lid_openers = std::collections::HashMap::new();
+    let mut upward: std::collections::HashMap<&str, f64> = std::collections::HashMap::new();
     for (ground, bounces, health) in [
         ("minecraft:slime_block", true, 10.0),
         ("minecraft:stone", false, 5.0),
@@ -224,6 +225,7 @@ fn a_mob_bounces_off_a_bouncy_block_and_not_off_stone() {
                 "{ground}: restitution sends the pig back up, got {}",
                 m.velocity.y
             );
+            upward.insert(ground, m.velocity.y);
         } else {
             assert!(
                 m.velocity.y <= 0.0,
@@ -232,6 +234,14 @@ fn a_mob_bounces_off_a_bouncy_block_and_not_off_stone() {
             );
         }
     }
+    // A bed has its own restitution (0.75), not a slime block's (1.0): the same fall
+    // must send the pig back up three quarters as fast, not as fast.
+    let slime = upward["minecraft:slime_block"];
+    let bed = upward["minecraft:red_bed"];
+    assert!(
+        (bed - slime * 0.75).abs() < 1.0e-6,
+        "bed bounces at {bed}, slime at {slime}: the bed's own 0.75 restitution is not applied"
+    );
 }
 
 /// `LivingEntity.travelInFluid` ends with
