@@ -111,7 +111,8 @@ lab; reproduce them with `tools/server_bench.py`.
   full management-protocol coverage, live config reload.
 - **Gameplay parity gaps** exist (e.g. sculk vibration, some dispenser behaviours, primed TNT and
   hopper cooldowns not saved). See [docs/parity/](docs/parity/) and [KNOWN-GAPS.md](KNOWN-GAPS.md).
-- **No published release yet** in this fork: build from source or from the Dockerfile.
+- **No prebuilt binaries yet**: build from source (`install.sh`/`install.ps1`)
+  or the Dockerfile; releases carry notes only for now.
 
 ## Documentation
 
