@@ -1,7 +1,9 @@
-# Horizon Server
+# Siderite
 
 A dedicated Minecraft: Java Edition **26.3** server written in Rust: one native program, no Java, no
 launcher. Vanilla 26.3 clients join it as they join a vanilla server.
+
+*(Siderite is an iron ore - the iron that rusts - and "sidereal" is of the stars.)*
 
 This repository is a **server-only fork** of [Horizon](https://github.com/horizon-rust/horizon): the
 desktop launcher and client builds are not part of it, and it adds server packaging (install scripts,

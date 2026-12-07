@@ -2,7 +2,7 @@
 
 ## 0.1.0 - 2026-12-07
 
-The first public server-only build of this fork.
+The first public release of Siderite, the server-only build of this fork.
 
 - The build is trimmed to the dedicated server: `horizon-server` (supervisor, CLI, panel, API,
   RCON, query, backups) and `horizon-engine` (the headless game, built from `horizon-game` with
