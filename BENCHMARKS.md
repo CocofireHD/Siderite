@@ -5,18 +5,20 @@ how to reproduce it - and what has **not** been measured here.
 
 ## What this fork measured (dev machine, 2026-12-05/07)
 
-Smoke numbers from one Windows x64 dev machine running the stripped server with `horizon-bots`
-scripted players (offline, survival, default view distance 10). They are indicative, not a lab
-result:
+One Windows x64 machine: **AMD Ryzen 5 7600X** (6 cores / 12 threads), 31 GB RAM, the stripped
+server with prepared 26.3 resources, default view/simulation distance 10, offline mode, with
+`horizon-bots` scripted players. 18 samples every 5 s from `horizon-server status --json`:
 
-| Scenario | TPS | MSPT | RAM | Notes |
-| --- | --- | --- | --- | --- |
-| Idle, 0 players | 20.0 | 0.1-0.6 ms | ~0.34 GB | world paused when nobody is online |
-| 1 bot standing | 20.1 | 11.5 ms avg, 18.1 ms P95 | ~0.57 GB | while ~625 chunks loaded |
-| 2 bots (fight) | 20.0 | - | - | `pulled_back` corrections appeared; see KNOWN-GAPS.md |
+| Scenario | TPS | MSPT | RAM (RSS) | CPU | World |
+| --- | --- | --- | --- | --- | --- |
+| Idle, 0 players | 20.0 | 0.1-0.6 ms | ~0.34 GB | ~0 % | world paused when nobody is online |
+| 1 bot standing | 20.1 | 11.5 ms avg, 18.1 ms P95 | ~0.57 GB | - | while ~625 chunks loaded |
+| **10 bots, mixed, 90 s** | **min 19.96, avg 20.00** | **avg 5.1 ms**, p95 ~6 ms, p99 up to 21 ms in the first burst | **503-649 MB** | ~25 % of one core | ~1,127 chunks, ~425 entities |
 
-These numbers are dominated by chunk loading in the first seconds; they show the server holds 20
-TPS with a handful of players on ordinary hardware, nothing more.
+The 10-bot run is the meaningful one: TPS never dropped below 19.96 while ten scripted players
+walked, explored and idled. The MSPT average includes the first seconds of chunk generation, where
+the p99 spike sits; steady-state p99 was 5-10 ms. These are indicative numbers from one machine,
+not a lab result - reproduce them with the commands below.
 
 ## What the Horizon project measured
 

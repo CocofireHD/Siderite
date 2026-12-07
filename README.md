@@ -1,3 +1,5 @@
+<p align="center"><img src="assets/logo.svg" alt="Siderite" width="160"></p>
+
 # Siderite
 
 A dedicated Minecraft: Java Edition **26.3** server written in Rust: one native program, no Java, no
