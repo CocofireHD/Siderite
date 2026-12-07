@@ -5,7 +5,11 @@ use horizon_client::first_person::UseResult;
 use horizon_client::items::ItemStack;
 use horizon_core::{geometry::Direction, position::BlockPos};
 use horizon_world::level::BucketContent;
-use mod_api::HostTransaction;
+use mod_api::{HostTransaction, SoundSource};
+
+#[cfg(test)]
+#[path = "tests/guest_sound_source_tests.rs"]
+mod guest_sound_source_tests;
 
 impl Game<'_> {
     /// `BucketItem.use`'s `emptyContents` for the acting player's `stack`,
@@ -54,7 +58,7 @@ impl Game<'_> {
         used.unwrap_or(Some(UseResult::Fail))
     }
 
-    /// `BucketItem.emptyContents` plays `playSound(player, â€¦)`: a guest's own client already
+    /// `BucketItem.emptyContents` plays `playSound(player, …)`: a guest's own client already
     /// played the empty or evaporate `sound` from its prediction (arismoko/horizon#4684), so those go to the
     /// guest's own list instead of being sent back to them. Each keeps its vanilla
     /// category ([`Self::bucket_sound_source`]), not the one its name suggests: `item.*` is
@@ -121,18 +125,5 @@ impl Game<'_> {
         } else {
             None
         }
-    }
-
-    /// `bucket_contents` for the pour a server's client predicts: none for an
-    /// item whose `empty_contents` Part answers on the server, whose result
-    /// stands.
-    pub(in crate::game) fn predicted_bucket_contents<'s>(
-        &self,
-        stack: &'s ItemStack,
-    ) -> Option<(BucketContent, &'s str, Option<&'s str>)> {
-        if self.empty_contents_listens(&stack.item) {
-            return None;
-        }
-        horizon_client::items::bucket_contents(&stack.item)
     }
 }
