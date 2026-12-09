@@ -26,6 +26,24 @@ macro_rules! world_items {
         }
     };
 }
+macro_rules! world_movement {
+    ($s:ident) => {
+        match (&$s.server_motion, &$s.world_tables) {
+            (Some(s), _) => &s.movement,
+            (None, Some(t)) => &t.movement,
+            (None, None) => &$s.motion.blocks,
+        }
+    };
+}
+macro_rules! world_climbing {
+    ($s:ident) => {
+        match (&$s.server_motion, &$s.world_tables) {
+            (Some(s), _) => &s.climbing,
+            (None, Some(t)) => &t.climbing,
+            (None, None) => &$s.motion.climbing,
+        }
+    };
+}
 macro_rules! world_recipes {
     ($s:ident) => {
         match &$s.world_tables {
@@ -663,6 +681,7 @@ struct WorldCore {
 }
 
 struct WorldRest {
+    table_inputs: WorldTableInputs,
     items: Arc<Items>,
     recipes: Arc<Recipes>,
     transformers: horizon_client::block_transform::Transformers,
@@ -687,12 +706,30 @@ struct WorldRest {
     stations: Arc<horizon_client::stations::StationData>,
 }
 
+struct WorldTableInputs {
+    root: PathBuf,
+    content: horizon_assets::resource_source::ResourceSource,
+    conditions: horizon_world::conditions::LoadConditions,
+    registry: &'static horizon_world::registry::BlockRegistry,
+    recipes_use_class_tags: bool,
+}
+
+/// Movement and climbing state tables rebound from `server_items` (remote
+/// `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
+struct ServerMotionTables {
+    movement: horizon_world::movement_properties::BoundMovementProperties,
+    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
+}
+
 /// The content tables a world's data packs change, loaded when the world
 /// opens and on `/reload`: `ReloadableServerResources` loads a server's
 /// recipes, loot tables and tags from the world's pack stack, over the
-/// resource root's own. Worlds without packs use `Resources.rest` directly.
+/// resource root's own. A matching startup load can provide shared tables
+/// while the world retains its own registry bindings.
 struct WorldTables {
     conditions: horizon_world::conditions::LoadConditions,
+    movement: horizon_world::movement_properties::BoundMovementProperties,
+    climbing: horizon_world::climbing::ClimbingRegistry<'static>,
     suffocation: horizon_world::suffocation::SuffocationRegistry<'static>,
     /// The pack files the tables were built from (a native mod's among
     /// them), for the advancement tree reload and the loot data.
@@ -701,8 +738,8 @@ struct WorldTables {
     /// resource root's own data (`PackOverlay::hidden`).
     filters: Vec<horizon_world::pack_filter::PackFilter>,
     items: Arc<Items>,
-    recipes: Recipes,
-    stations: horizon_client::stations::StationData,
+    recipes: Arc<Recipes>,
+    stations: Arc<horizon_client::stations::StationData>,
     reload_sources: Option<Arc<horizon_client::crafting::ResolvedSources>>,
     /// The values of the data map types native mods registered (`native_data_map_types`).
     data_maps: native_data_maps::DataMaps,
@@ -945,6 +982,8 @@ struct Game<'a> {
     loading_overlay_preview_input: LoadingOverlayPreviewInput,
     /// A server's resource packs (game/world/server_packs.rs).
     server_packs: server_packs::ServerPackState,
+    /// `seenInsecureChatWarning` and its toast (game/network/insecure_chat.rs).
+    insecure_chat: insecure_chat::InsecureChatWarning,
     /// The link a chat click asks to open (`ConfirmLinkScreen`).
     link_prompt: Option<String>,
     /// A command the player didn't type, waiting for their answer
@@ -1205,6 +1244,8 @@ struct Game<'a> {
     debug_renderers_version: Option<u64>,
     /// Next undrawn mod layer in HUD `gui_layers::order`; `None` while hidden or outside its pass.
     hud_layer_next: Option<usize>,
+    /// Where each HUD layer drew this frame and the last (`hud_layer_bounds`).
+    hud_layers_drawn: horizon_client::gui_layers::LayerBounds,
     /// The mod block entities' view distances, asked of the parts once (`native_block_entity_draw`).
     mod_view_distances: std::cell::OnceCell<native_block_entity_draw::ViewDistances>,
     /// `item_level` for one frame, game time, day time and dimension.
@@ -1466,7 +1507,8 @@ struct Game<'a> {
     /// The beds players sleep in that this game marked `occupied`, by level
     /// (game/blocks/beds.rs).
     player_beds: Vec<(Dim, [i32; 3])>,
-    /// `SleepStatus`'s active and sleeping players at the last announcement.
+    /// The level in place's `SleepStatus`: its active and sleeping players at the
+    /// last announcement. Each parked level keeps its own (`levels.rs`).
     sleep_seen: (i64, i64),
     dim: Dim,
     world_root: PathBuf,
@@ -1479,6 +1521,9 @@ struct Game<'a> {
     /// Server-owned loot and item snapshots, independent of client preloads.
     server_loot: horizon_client::structure_blocks::LootSnapshot,
     server_items: Option<Arc<Items>>,
+    /// Movement and climbing state tables rebound against `server_items`
+    /// (remote `ClientboundUpdateTagsPacket` overrides, matching `world_items!`).
+    server_motion: Option<ServerMotionTables>,
     /// The world is superflat (`ServerLevel.isFlat`, for every dimension).
     world_flat: bool,
     /// The world is the Debug preset (`Level.isDebug`, for every dimension): its blocks
@@ -1568,6 +1613,9 @@ struct Game<'a> {
     boats: horizon_client::join_seq::JoinList<boats::Boat, false>,
     /// The boats a mob's lead can hang on, for this tick's mob ticks.
     leash_boats: Vec<(u32, horizon_client::mobs::leash::HolderState)>,
+    /// The armor stands a mob's living-entity search can pick this tick
+    /// ([`horizon_client::mobs::MobWorld::armor_stands`]), rebuilt with `leash_boats`.
+    stand_targets: Vec<(u32, horizon_client::mobs::TargetInfo)>,
     boat_models: boats::BoatModels,
     /// EndCrystalModel's baked layer.
     crystal_model: Option<horizon_client::mobs::Part>,
@@ -1745,6 +1793,8 @@ struct Game<'a> {
     native_net: native_net::NativeNet,
     /// The mod whose own screen is open (`Screen::Mod`).
     native_mod_screen: Option<String>,
+    /// The pointer grab a mod asked for on its own screen, and the motion since.
+    native_screen_pointer: native_hooks::ModScreenPointer,
     /// Meshed sections waiting for an upload budget (Horizon settings).
     pending_uploads: horizon_client::streaming::PendingUploads,
     upload_pace: upload_pace::UploadPace,
@@ -2027,8 +2077,10 @@ struct Game<'a> {
     /// The acting guest's equipment breaks (`onEquippedItemBroken`'s entity
     /// events), broadcast with their entity id once their turn ends.
     guest_equipment_breaks: Vec<i8>,
-    /// Block sounds queued by the acting guest, excluding that guest.
-    guest_block_sounds: Vec<(String, [f64; 3], f32, f32)>,
+    /// `Level.playSound(player, …)` of the acting guest (event, position,
+    /// volume, pitch and the `SoundSource` the vanilla caller names): sent to
+    /// everyone near but that guest, whose own client plays it.
+    guest_level_sounds: Vec<(String, [f64; 3], f32, f32, mod_api::SoundSource)>,
     /// `Player.playSound` of the acting guest (event, position, volume,
     /// pitch): `level.playSound(player, ...)` leaves the guest out, whose
     /// own client plays it.
@@ -2083,6 +2135,9 @@ struct Game<'a> {
     adv_ui: advancements_screen::AdvUi,
     /// The Server Links screens' state (game/network/server_links.rs).
     links_ui: server_links::LinksUi,
+    /// The report and bug report link an exception left for the disconnect screen
+    /// (`DisconnectionDetails`, game/network/server_links.rs).
+    disconnect_details: Option<server_links::DisconnectDetails>,
     camera_type: horizon_client::camera::CameraType,
     requested_camera_type: std::cell::Cell<Option<horizon_client::camera::CameraType>>,
     fangs: fangs::FangState,
@@ -2528,6 +2583,7 @@ impl Game<'_> {
         let leather_boots = worn_boots::leather_boots(&self.armor);
         let freeze_immune = self.wears_freeze_immune();
         let burn_immune = self.wears_burn_from_stepping_immunity();
+        let breathes_under_water = self.player_breathes_under_water();
         let nudge = self.closest_space_nudge();
         let fast_lava = self.dimension_type().fast_lava;
         let blind = self.potions.effects.get("blindness").is_some();
@@ -2552,6 +2608,7 @@ impl Game<'_> {
         player.leather_boots = leather_boots;
         player.freeze_immune = freeze_immune;
         player.burn_from_stepping_immune = burn_immune;
+        player.breathes_under_water = breathes_under_water;
         player.fluids.fast_lava = fast_lava;
     }
     /// Joins an item only after drop hooks have seen its constructor's motion.
@@ -3190,59 +3247,9 @@ impl Game<'_> {
             [0.0; 3],
         );
     }
-    /// The chunks of this level's player-owned ender pearls whose owner is
-    /// online: their `TicketType.ENDER_PEARL` tickets
-    /// (`ThrownEnderpearl.tick` -> `ServerPlayer.registerAndUpdateEnderPearlTicket`).
-    /// A client places none: its pearls are another server's to tick. The
-    /// owner is resolved as vanilla resolves it by UUID
-    /// (`findOwnerIncludingDeadPlayer`), or by the guest connection a live
-    /// pearl was shot from, or, for the host's own pearl, by the host player
-    /// being in the game.
-    fn ender_pearl_ticket_chunks(&self) -> Vec<(i32, i32)> {
-        self.ender_pearl_chunks_in(self.creatures.projectiles.iter())
-    }
-    fn ender_pearl_chunks_in<'a>(
-        &self,
-        projectiles: impl Iterator<Item = &'a horizon_client::projectiles::Projectile>,
-    ) -> Vec<(i32, i32)> {
-        if !self.is_logical_server() && self.lan.is_none() {
-            return Vec::new();
-        }
-        let pearls: Vec<&horizon_client::projectiles::Projectile> = projectiles
-            .filter(|p| {
-                matches!(
-                    p.kind,
-                    horizon_client::projectiles::ProjectileKind::EnderPearl
-                ) && p.owner == Some(horizon_client::mobs::Who::Player)
-            })
-            .collect();
-        if pearls.is_empty() {
-            return Vec::new();
-        }
-        let host = self.player.is_some();
-        let guests: Vec<(u32, [i32; 4])> = self.lan.as_ref().map_or_else(Vec::new, |h| {
-            h.hub
-                .guests
-                .iter()
-                .map(|g| (g.conn, horizon_client::lan::playerdata::uuid_ints(g.uuid)))
-                .collect()
-        });
-        horizon_client::ticket_levels::ender_pearl_ticket_chunks(pearls.into_iter(), |p| {
-            if let Some(uuid) = p.owner_uuid
-                && guests.iter().any(|&(_, u)| u == uuid)
-            {
-                return true;
-            }
-            match p.guest {
-                Some(conn) => guests.iter().any(|&(c, _)| c == conn),
-                None => host,
-            }
-        })
-    }
     /// `DistanceManager`'s tickets of the level in place, from every player in
     /// it (the local player, LAN guests, a server's players; a spectator the
-    /// rule skips holds none), its forced chunks, its portal tickets and the
-    /// chunks of its players' thrown ender pearls. A game
+    /// rule skips holds none), its forced chunks and its portal tickets. A game
     /// with neither a server nor a player (the headless fixtures) ticks
     /// everywhere.
     fn update_chunk_tickets(&mut self) {
@@ -3284,10 +3291,6 @@ impl Game<'_> {
                     .map(|(chunk, _)| chunk)
                     .collect(),
                 forced: self.streaming.forced.iter().copied().collect(),
-                // ThrownEnderpearl.tick: every live pearl whose owner is a
-                // player online holds its chunk (a stasis pearl in a bubble
-                // column keeps ticking with nobody near it).
-                ender_pearls: self.ender_pearl_ticket_chunks(),
                 // Filled from the `PORTAL` tickets by `update`.
                 portal: Vec::new(),
                 // EnderDragonFight.tick: while a player watches the fight, the arena holds a
@@ -3952,9 +3955,12 @@ impl Game<'_> {
                     state,
                     kind: "spawn_ghastling",
                 } => self.spawn_ghastling([pos.x, pos.y, pos.z], state),
-                LevelEvent::GameEvent { pos, event, state } => {
-                    self.sculk_level_event(pos, event, state)
-                }
+                LevelEvent::GameEvent {
+                    pos,
+                    event,
+                    state,
+                    sourceless,
+                } => self.sculk_level_event(pos, event, state, sourceless),
                 LevelEvent::BlockEvent {
                     pos,
                     state,
@@ -4959,6 +4965,9 @@ impl Game<'_> {
         // keep clear of; `hud_layers_into` fills it in once the world's HUD draws.
         let gui = Self::gui_metrics(size, self.settings.gui_scale_inputs());
         self.ui.room = horizon_client::hud_kit::room::Room::new(gui.width, gui.height);
+        // What the HUD layers draw now is what mods read from the next frame on
+        // (`frame_start` at the top of `render_with`).
+        self.hud_layers_drawn.begin_hud();
         // The pack prompt replaces the connecting screen (setScreen), but
         // in game it opens over the world.
         if (self.server_packs.prompt.is_some()
@@ -5430,7 +5439,6 @@ impl Game<'_> {
             );
         }
         // The chat screen draws the focused chat itself; F1 hides the rest.
-        let mut tab_list_drawn = false;
         if self.screen == Screen::Chat {
             // The mod layers under the chat stay under the focused chat.
             self.draw_mod_gui_layers(Some("minecraft:chat"), batch);
@@ -5438,17 +5446,9 @@ impl Game<'_> {
             if !self.overlay_holds_view() {
                 self.gui_layer("minecraft:chat", batch, |g, batch| g.draw_chat(batch));
             }
-            tab_list_drawn = self
-                .gui_layer("minecraft:tab_list", batch, |g, batch| {
-                    g.draw_tab_list(batch);
-                })
-                .is_some();
-        }
-        if !tab_list_drawn {
-            // ClientMannequin.tick and PlayerInfo.getSkin don't wait for the
-            // HUD: the world's skins still resolve with chat open, F1 or a
-            // mod hiding the tab list.
-            self.skins_frame_without_tab_list();
+            self.gui_layer("minecraft:tab_list", batch, |g, batch| {
+                g.draw_tab_list(batch);
+            });
         }
         // The mod layers above the last vanilla layer drawn.
         self.draw_mod_gui_layers(None, batch);
@@ -6801,7 +6801,7 @@ impl Game<'_> {
         // The save screen has finished every write before releasing storage.
         self.ui.dispatcher = Default::default();
         self.server_loot.set(None);
-        self.server_items = None;
+        self.set_server_items(None);
         self.session_lock = None;
         self.clear_world_parts();
         self.world_adopted = false;
@@ -7132,19 +7132,15 @@ impl Game<'_> {
         self.level_set(pos, new)?;
         // BlockTransformer.TransformParticle.send.
         self.transform_particle(&particle, pos);
-        // `Level.playSound(player, ...)`: the actor's client already played
-        // the strip/scrape/till sound in `predict_item_on_block` (#4681).
+        // `Level.playSound(player, pos, sound, SoundSource.BLOCKS, 1, 1)`: the
+        // actor's client already played the strip/scrape/till sound in
+        // `predict_item_on_block` (#4681); the others hear it on Blocks.
         let at = [
             f64::from(pos[0]) + 0.5,
             f64::from(pos[1]) + 0.5,
             f64::from(pos[2]) + 0.5,
         ];
-        if self.lan_acting.is_some() {
-            self.audio.play_unshared(&sound, Some(at), 1.0, 1.0);
-            self.guest_player_sounds.push((sound.clone(), at, 1.0, 1.0));
-        } else {
-            self.audio.play(&sound, Some(at), 1.0, 1.0);
-        }
+        self.play_block_use_sound(&sound, at, 1.0);
         // ItemStack.useOn: a use that acted counts as one of the item.
         self.award_stat("used", &stack.item, 1);
         self.damage_held(damage);
@@ -7157,14 +7153,7 @@ impl Game<'_> {
     /// `HoneycombItem.useOn`'s `Level.playSound(player, ...)`: the actor's client
     /// already played it in `predict_item_on_block`.
     fn wax_on_sound(&mut self, at: [f64; 3]) {
-        let sound = "minecraft:item.honeycomb.wax_on";
-        if self.lan_acting.is_some() {
-            self.audio.play_unshared(sound, Some(at), 1.0, 1.0);
-            self.guest_block_sounds
-                .push((sound.to_owned(), at, 1.0, 1.0));
-        } else {
-            self.audio.play(sound, Some(at), 1.0, 1.0);
-        }
+        self.play_block_use_sound("minecraft:item.honeycomb.wax_on", at, 1.0);
     }
     /// `BlockTransformer.transformBlock`'s `COPPER_CHEST` extra: a double
     /// chest's other half hears a block change and gets the same particle.
@@ -7210,6 +7199,16 @@ impl Game<'_> {
         self.transform_particle(particle, neighbour);
     }
     fn set_state_named(&mut self, pos: [i32; 3], name: &str, keep: &[&str]) -> Result<bool> {
+        self.set_state_named_with_flags(pos, name, keep, level_flags::UPDATE_ALL)
+    }
+    /// `set_state_named` with the caller's `Level.setBlock` flags.
+    fn set_state_named_with_flags(
+        &mut self,
+        pos: [i32; 3],
+        name: &str,
+        keep: &[&str],
+        flags: i32,
+    ) -> Result<bool> {
         let registry = &self.pack.assets.registry;
         let old = self.world.block(pos[0], pos[1], pos[2]);
         let Some(default) = registry.default_state(name) else {
@@ -7224,7 +7223,7 @@ impl Game<'_> {
             }
         }
         let id = registry.resolve(&state).unwrap_or(default);
-        self.level_set(pos, id)?;
+        self.level_set_with_flags(pos, id, flags)?;
         Ok(true)
     }
     /// Block tool use: distinguish success, failure and fall-through for hand feedback.
@@ -7350,7 +7349,7 @@ impl Game<'_> {
             // `BucketItem.emptyContents` uses `playSound(player, …)`: the
             // actor's client already played the empty / evaporate sound from
             // its DryLevel prediction (#4684).
-            self.keep_guest_bucket_sounds(sound);
+            self.keep_guest_bucket_sounds(sound, mob.is_some());
             if let Some(kind) = mob {
                 if let Some(id) = self.spawn_bucket_mob(kind, (target[0], target[1], target[2])) {
                     self.mob_placed(id, stack)?;
@@ -8419,6 +8418,8 @@ impl Game<'_> {
         &mut self,
         consume: impl FnOnce(&mut Renderer, &Frame<'_>) -> Result<bool>,
     ) -> Result<bool> {
+        // Every read of `hud_layer_bounds` in this frame sees the last HUD pass's boxes.
+        self.hud_layers_drawn.frame_start();
         self.begin_frame_draws();
         let prepare = spans::guard("prepare");
         let mut pr = spans::laps();
@@ -11256,6 +11257,7 @@ impl<'a> Game<'a> {
             loading_overlay_preview: Cell::new(None),
             loading_overlay_preview_input: LoadingOverlayPreviewInput::default(),
             server_packs: Default::default(),
+            insecure_chat: Default::default(),
             link_prompt: None,
             command_prompt: None,
             code_of_conduct: None,
@@ -11404,6 +11406,7 @@ impl<'a> Game<'a> {
             debug_renderers: Vec::new(),
             debug_renderers_version: None,
             hud_layer_next: None,
+            hud_layers_drawn: Default::default(),
             mod_view_distances: Default::default(),
             item_level_cache: Default::default(),
             world_frames: 0,
@@ -11596,6 +11599,7 @@ impl<'a> Game<'a> {
             experience_display: Default::default(),
             boats: Default::default(),
             leash_boats: Vec::new(),
+            stand_targets: Vec::new(),
             boat_models: prepared.boat_models,
             crystal_model: prepared.crystal_model,
             cushion_model: prepared.cushion_model,
@@ -11716,6 +11720,7 @@ impl<'a> Game<'a> {
             mod_phase,
             native_net: Default::default(),
             native_mod_screen: None,
+            native_screen_pointer: Default::default(),
             sky_darken_memo: Default::default(),
             water_plane_memo: Default::default(),
             water_plane_scan: Default::default(),
@@ -11755,7 +11760,11 @@ impl<'a> Game<'a> {
             debug_paint: Default::default(),
             debug_refresh: Default::default(),
             gpu_utilization: 0.0,
-            gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::new(),
+            gpu_culling_auto: horizon_client::autotune::GpuCullingAuto::with_integrated(
+                horizon_client::gfx::adapter()
+                    .map(|a| a.kind == "integrated")
+                    .unwrap_or(false),
+            ),
             dynamic_resolution: Default::default(),
             rendered_mobs: Default::default(),
             screen_blur_requested: Default::default(),
@@ -11820,7 +11829,7 @@ impl<'a> Game<'a> {
             guest_cooldowns: Vec::new(),
             guest_entity_events: Vec::new(),
             guest_equipment_breaks: Vec::new(),
-            guest_block_sounds: Vec::new(),
+            guest_level_sounds: Vec::new(),
             guest_player_sounds: Vec::new(),
             bound_sounds: Vec::new(),
             lan_acting_name: None,
@@ -11840,6 +11849,7 @@ impl<'a> Game<'a> {
             world_tables: None,
             server_loot: Default::default(),
             server_items: None,
+            server_motion: None,
             cmds: Default::default(),
             reload_resources: Default::default(),
             ui: chat::UiState::new(),
@@ -11865,6 +11875,7 @@ impl<'a> Game<'a> {
             stats_ui: Default::default(),
             adv_ui: Default::default(),
             links_ui: Default::default(),
+            disconnect_details: None,
             camera_type: Default::default(),
             requested_camera_type: Default::default(),
             fangs: Default::default(),
@@ -12063,7 +12074,7 @@ pub(crate) fn run_with(
     if options.execution_role.is_client() {
         if unclean_start_recovery(&mut early_settings) {
             log::warn!(
-                "Detected unexpected shutdown during last game startup: resetting fullscreen mode and MSAA"
+                "Detected unexpected shutdown during last game startup: resetting fullscreen mode"
             );
         }
         early_settings.file.set(
