@@ -434,21 +434,37 @@ impl Game<'_> {
 impl Game<'_> {
     /// Save the level in place: its changed chunks, its entities and its raids.
     pub(super) fn save_level(&mut self, wait: bool) -> Result<()> {
-        self.save_level_pass(wait, wait)
+        let _ = self.save_level_pass(wait, wait, None);
+        Ok(())
     }
 
     /// Queue the level's snapshots for the writer and drain its generation, without waiting for
     /// the disk: what an idle close needs before it drops the level.
     pub(super) fn save_level_queued(&mut self) -> Result<()> {
-        self.save_level_pass(true, false)
+        let _ = self.save_level_pass(true, false, None);
+        Ok(())
+    }
+
+    /// One bounded pass of the autosave's drain: `cap` modified chunks handed to the
+    /// writer a tick, the entities of those chunks, and a full entity sweep on the
+    /// last one. `true` while modified chunks remain for the passes that follow.
+    pub(super) fn save_level_capped(&mut self, cap: usize) -> Result<bool> {
+        self.save_level_pass(false, false, Some(cap))
     }
 
     /// With `drain`, the generation and the saves in flight are waited for, and their proto
     /// chunks are saved here rather than by a worker (a save job of the streamer's pool is not
     /// the writer's, and nothing else would wait for it before the level goes). With `durable`,
     /// the writer is waited for too: the level's chunks, entities and attachments are on disk
-    /// when this returns.
-    fn save_level_pass(&mut self, drain: bool, durable: bool) -> Result<()> {
+    /// when this returns. With `cap`, at most that many modified chunks are handed over and the
+    /// rest are left for the passes that follow (`None` saves everything, as a save-all or a
+    /// close does).
+    fn save_level_pass(
+        &mut self,
+        drain: bool,
+        durable: bool,
+        cap: Option<usize>,
+    ) -> Result<bool> {
         self.admit_level_save()?;
         self.save_border();
         self.save_chunk_tickets()?;
@@ -470,7 +486,12 @@ impl Game<'_> {
                 horizon_client::streaming::SaveStep::Pending => unreachable!(),
             }
         }
-        let keys: Vec<_> = self.world.modified.iter().copied().collect();
+        let mut keys: Vec<_> = self.world.modified.iter().copied().collect();
+        let census = self.collect_chunk_provenance(keys.iter().copied());
+        // The same chunk order whichever way the set iterates, so passes are reproducible.
+        keys.sort_unstable();
+        let more = cap.is_some_and(|cap| keys.len() > cap);
+        keys.truncate(cap.unwrap_or(usize::MAX));
         self.save.save_attachments(&self.world.attachments)?;
         for key in &keys {
             self.world.modified.remove(key);
@@ -483,7 +504,15 @@ impl Game<'_> {
         if !drain {
             self.world.modified.autosaved(&keys, Instant::now());
         }
-        self.save_entities(false)?;
+        // The entities of this pass's chunks, and of every resident chunk once the
+        // drain ends: an entity that moved through chunks without block edits is
+        // saved by that sweep, as the whole-set pass always did.
+        if more {
+            let keys = keys.iter().copied().collect();
+            self.save_entities_of(&keys, false)?;
+        } else {
+            self.save_entities(false)?;
+        }
         self.save_raids();
         if durable {
             self.save.flush()?;
@@ -491,6 +520,6 @@ impl Game<'_> {
         if mod_api::__private::listened(mod_api::HookId::LevelSave) {
             self.native_level_save(self.dim.id());
         }
-        Ok(())
+        Ok(more)
     }
 }

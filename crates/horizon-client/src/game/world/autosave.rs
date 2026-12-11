@@ -167,7 +167,44 @@ impl Game<'_> {
         }
         Ok(())
     }
+
+    /// One bounded pass of the autosave: [`AUTOSAVE_PASS_CHUNKS`] modified
+    /// chunks a tick, the drain running on the ticks that follow while
+    /// `ticks_until_autosave` stays at zero. The drain's last pass sweeps every
+    /// resident chunk's entities and then takes the parked levels, the
+    /// metadata and the players' autosaves, as one autosave always did.
+    /// Vanilla queues its own autosave to the IO workers and never holds a
+    /// tick for it; this keeps the tick's own work bounded instead, so a big
+    /// world saving under load costs milliseconds a tick rather than one
+    /// long stall.
+    pub(super) fn save_game_pass(&mut self) -> Result<bool> {
+        if self.remote.is_some() {
+            return Ok(true);
+        }
+        self.admit_level_save()?;
+        let first = self.ticks_until_autosave == 0;
+        if first && self.is_dedicated_server() {
+            dedicated::events::record_server("saving", serde_json::json!({}));
+        }
+        if self.save_level_capped(AUTOSAVE_PASS_CHUNKS)? {
+            return Ok(false);
+        }
+        self.save_parked_levels(false)?;
+        self.save_game_metadata()?;
+        let _ = self.finish_player_autosaves(false);
+        self.native_world_saved(false);
+        if self.is_dedicated_server() {
+            dedicated::events::record_server("saved", serde_json::json!({}));
+        }
+        Ok(true)
+    }
 }
+
+/// How many modified chunks one autosave pass hands to the region writer. A
+/// hundred players exploring leave tens of thousands modified: at this cap the
+/// first pass holds its tick for tens of milliseconds and the drain finishes
+/// over the next ticks, while the uncapped save held one for the whole set.
+const AUTOSAVE_PASS_CHUNKS: usize = 2048;
 
 impl Game<'_> {
     pub(super) fn admit_level_save(&self) -> Result<()> {

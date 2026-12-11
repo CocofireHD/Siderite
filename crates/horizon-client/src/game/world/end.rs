@@ -1642,6 +1642,22 @@ impl Game<'_> {
 
     // ---- End gateway travel for the entities ----
 
+    /// [`Self::level_may_hold_portal`] for the End gateway: whether any loaded
+    /// section has an `end_gateway` state in its palette.
+    fn level_may_hold_gateway(
+        &self,
+        sections: &mut horizon_client::portal_sections::PortalSections,
+    ) -> bool {
+        sections.any(&self.world.chunks, |v| {
+            &*self
+                .res
+                .facts()
+                .get(horizon_world::registry::BlockStateId(v))
+                .name
+                == "minecraft:end_gateway"
+        })
+    }
+
     /// `EndGatewayBlock.entityInside` for the items, mobs and thrown ender
     /// pearls: the gateway blocks their box swept through. It has no dimension
     /// test, so a gateway outside the End takes them in too (without a saved
@@ -1653,6 +1669,17 @@ impl Game<'_> {
     /// enters none (and costs nothing here, however many lie there).
     pub(super) fn find_end_gateway_portals(&mut self) {
         if self.remote.is_some() {
+            return;
+        }
+        // The sweep below looks at every item's, mob's, boat's and cart's blocks
+        // every tick; while no resident chunk's palette even holds an
+        // `end_gateway` none can find one, so the pass is skipped entirely. The
+        // memo re-reads a chunk the moment its blocks change (a placed or broken
+        // gateway), and a departing chunk drops out.
+        let mut sections = std::mem::take(&mut self.portals.gateway_sections);
+        let holds = self.level_may_hold_gateway(&mut sections);
+        self.portals.gateway_sections = sections;
+        if !holds {
             return;
         }
         let is_gateway = |game: &Self, p: BlockPos| {

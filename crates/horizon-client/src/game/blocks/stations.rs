@@ -1555,7 +1555,9 @@ impl Game<'_> {
             title.to_owned()
         } else if let Some(n) = stack.item_name() {
             n
-        } else if stack.data().is_some_and(|d| d.ominous_banner) {
+        } else if stack.data().is_some_and(|d| d.ominous_banner)
+            || horizon_client::banner::has_ominous_layers(stack)
+        {
             self.translate_with_fallback("block.minecraft.ominous_banner", "Ominous Banner")
         } else if let Some(head) = horizon_client::item_tooltip::player_head_name(stack) {
             head.title(&|key| self.pack.names.display_get(key))

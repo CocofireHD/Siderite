@@ -2053,9 +2053,21 @@ impl Game<'_> {
     /// meanwhile: `PersistentEntitySectionManager.autoSave` stores them
     /// without `saveAll`'s flush.
     pub(super) fn save_entities(&mut self, wait: bool) -> Result<()> {
-        self.spawn_loaded_entities();
         let keys: HashSet<(i32, i32)> = self.world.chunks.keys().copied().collect();
-        let chunks = self.entity_chunks(&keys, false);
+        self.save_entities_of(&keys, wait)
+    }
+
+    /// [`Self::save_entities`] over `keys`: a pass of the autosave's drain saves the
+    /// entities of the chunks it hands over, and the last pass sweeps every resident
+    /// chunk, so an entity that moved through untouched chunks is still saved.
+    pub(super) fn save_entities_of(
+        &mut self,
+        keys: &HashSet<(i32, i32)>,
+        wait: bool,
+    ) -> Result<()> {
+        self.spawn_loaded_entities();
+        let census = self.collect_entity_provenance(keys);
+        let chunks = self.entity_chunks(keys, false);
         self.prune_entity_memory();
         if wait {
             self.save.save_entities(chunks)

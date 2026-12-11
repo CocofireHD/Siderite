@@ -153,6 +153,9 @@ pub(super) struct Parked {
     /// Which of this level's chunks may hold a portal (`Game::find_portals`), kept per level:
     /// one cache asked by two levels in turn read every palette of both again each tick.
     pub(super) portal_sections: horizon_client::portal_sections::PortalSections,
+    /// Which of this level's chunks may hold an End gateway
+    /// (`Game::find_end_gateway_portals`), kept per level like `portal_sections`.
+    pub(super) gateway_sections: horizon_client::portal_sections::PortalSections,
     falling: horizon_client::join_seq::JoinList<FallingBlock, false>,
     paintings: horizon_client::join_seq::JoinList<horizon_client::entities::Painting>,
     item_frames: horizon_client::join_seq::JoinList<horizon_client::entities::ItemFrame>,
@@ -826,6 +829,7 @@ impl Game<'_> {
             end_areas: Vec::new(),
             end_tickets: Vec::new(),
             portal_sections: Default::default(),
+            gateway_sections: Default::default(),
             falling: Default::default(),
             paintings: Default::default(),
             item_frames: Default::default(),
@@ -987,6 +991,7 @@ impl Game<'_> {
         swap(&mut self.end.areas, &mut p.end_areas);
         swap(&mut self.end.tickets, &mut p.end_tickets);
         swap(&mut self.portals.sections, &mut p.portal_sections);
+        swap(&mut self.portals.gateway_sections, &mut p.gateway_sections);
         swap(&mut self.falling, &mut p.falling);
         swap(&mut self.paintings, &mut p.paintings);
         swap(&mut self.item_frames, &mut p.item_frames);
@@ -1571,10 +1576,15 @@ impl Game<'_> {
             serving.set_saving(self.autosaving);
         }
         if self.autosaving {
-            span("autosave", || self.save_game_with(false))?;
-            self.ticks_until_autosave = self.next_autosave_interval();
+            // One bounded pass a tick (save_game_pass): the countdown stays at
+            // zero while the drain has chunks left, so the next tick continues
+            // it, and the drain's last pass takes the metadata too.
+            let drained = span("autosave", || self.save_game_pass())?;
+            if drained {
+                self.ticks_until_autosave = self.next_autosave_interval();
+            }
             if let Some(serving) = &self.serving {
-                serving.set_saving(false);
+                serving.set_saving(!drained);
             }
         }
         if running {
