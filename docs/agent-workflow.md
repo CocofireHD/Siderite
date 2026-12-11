@@ -27,11 +27,11 @@ Then add two repository secrets (Settings -> Secrets and variables -> Actions):
    Both workflows fail fast with a model-availability check if the key or the model is wrong.
 2. `AGENT_GITHUB_TOKEN` — a fine-grained PAT owned by the repo owner, scoped to this
    repository only, with exactly: Contents read+write, Pull requests read+write,
-   Issues read+write, **Checks read** (the reviewer agent reads check runs via
-   `gh pr checks`; without it that gate cannot see the `build` check), Metadata read.
-   Pick an expiry and rotate it before it lapses. This is an owner PAT, so the Checks
-   permission widens what a leaked token can see — that exposure is accepted here
-   instead of running a GitHub App installation just for check reads.
+   Issues read+write, Metadata read. Pick an expiry and rotate it before it lapses.
+   No separate Checks permission is needed: the reviewer gate reads check states
+   with `gh pr checks` (the pull request status rollup), verified working with
+   exactly this token in the agent-review run on PR #5. Only *creating* check
+   runs requires a GitHub App, which the agents never do.
 
 Why a PAT and not `GITHUB_TOKEN`: GitHub suppresses workflow runs on events authored by
 `GITHUB_TOKEN`, so a fixer using it would produce pull requests that neither CI nor
