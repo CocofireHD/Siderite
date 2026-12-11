@@ -52,8 +52,15 @@ class FixGate(unittest.TestCase):
         self.assertFalse(fix.decide(issue(), linked)[0])
         branch = [{"number": 4, "body": "", "head": {"ref": "agent/fix-7"}}]
         self.assertFalse(fix.decide(issue(), branch)[0])
+        panel = fix.decide(issue(), [], linked_open_numbers={42})
+        self.assertFalse(panel[0])
+        self.assertIn("#42", panel[1])
         unrelated = [{"number": 5, "body": "mentions #7 in prose", "head": {"ref": "y"}}]
         self.assertTrue(fix.decide(issue(), unrelated)[0])
+
+    def test_paginated_json_flattens_pages(self):
+        self.assertEqual(fix.parse_paginated_json('[{"n": 1}]\n[{"n": 2}]'), [{"n": 1}, {"n": 2}])
+        self.assertEqual(fix.parse_paginated_json(''), [])
 
 
 class ReviewGate(unittest.TestCase):

@@ -15,7 +15,10 @@ on:
 # Kill switch: set repository variable AGENT_AUTOMATION_ENABLED to "false" to stop both agents.
 jobs:
   preflight:
-    if: vars.AGENT_AUTOMATION_ENABLED != 'false'
+    # Automatic fork PRs skip here, before any checkout: they get no secrets, and this
+    # job would run with a write-capable PAT. Same-repo PRs and manual dispatches
+    # (including manual runs targeting a fork PR) proceed.
+    if: vars.AGENT_AUTOMATION_ENABLED != 'false' && (github.event_name == 'workflow_dispatch' || github.event.pull_request.head.repo.full_name == github.repository)
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -25,6 +28,14 @@ jobs:
       pr_number: ${{ steps.decide.outputs.pr_number }}
       manual: ${{ steps.decide.outputs.manual }}
     steps:
+      - name: Require AGENT_GITHUB_TOKEN
+        env:
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$AGENT_GITHUB_TOKEN" ]; then
+            echo "::error::Repository secret AGENT_GITHUB_TOKEN is not set (see docs/agent-workflow.md). Refusing to run with a fallback token."
+            exit 1
+          fi
       # Always the base branch copy: a pull request must never control the gate that runs with a PAT.
       - uses: actions/checkout@v4
         with:
@@ -61,7 +72,7 @@ jobs:
 
   review:
     needs: preflight
-    if: needs.preflight.outputs.run == 'true'
+    if: vars.AGENT_AUTOMATION_ENABLED != 'false' && needs.preflight.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 180
     concurrency:
@@ -90,6 +101,7 @@ jobs:
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.opencode/bin:$PATH"
           opencode --version
 
       - name: Check the model is available on this OpenCode Go key

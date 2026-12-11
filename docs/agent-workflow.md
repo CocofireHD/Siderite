@@ -27,7 +27,11 @@ Then add two repository secrets (Settings -> Secrets and variables -> Actions):
    Both workflows fail fast with a model-availability check if the key or the model is wrong.
 2. `AGENT_GITHUB_TOKEN` — a fine-grained PAT owned by the repo owner, scoped to this
    repository only, with exactly: Contents read+write, Pull requests read+write,
-   Issues read+write, Metadata read. Pick an expiry and rotate it before it lapses.
+   Issues read+write, **Checks read** (the reviewer agent reads check runs via
+   `gh pr checks`; without it that gate cannot see the `build` check), Metadata read.
+   Pick an expiry and rotate it before it lapses. This is an owner PAT, so the Checks
+   permission widens what a leaked token can see — that exposure is accepted here
+   instead of running a GitHub App installation just for check reads.
 
 Why a PAT and not `GITHUB_TOKEN`: GitHub suppresses workflow runs on events authored by
 `GITHUB_TOKEN`, so a fixer using it would produce pull requests that neither CI nor
@@ -37,7 +41,9 @@ is the `🤖 Agent:` comments, the `agent/fix-<n>` branches and the session titl
 (`agent-fix #<n>` / `agent-review #<n>` in the run logs), not a separate bot identity.
 
 Optional kill switch: repository variable `AGENT_AUTOMATION_ENABLED=false` stops both
-agents (every job checks it) without pushing code. Unset/anything else = enabled.
+agents. Every job (preflight and worker) checks it, so disabling it before a worker
+job starts prevents that job from starting. Unset/anything else = enabled. Disabling
+the variable does NOT stop jobs already running; cancel those runs in the Actions tab.
 
 Smoke test after setup: open a scratch issue, watch `agent-fix` claim it, then delete
 the scratch branch/issue. Or run Actions -> agent-fix -> Run workflow with an existing
@@ -47,8 +53,9 @@ issue number, and Actions -> agent-review with a pull request number (run it fro
 
 Every newly opened issue, minus deterministic exclusions in
 `tools/ci/agent_fix_preflight.py`. It skips: pull requests, closed issues, already-assigned
-issues, bot-filed issues, issues an open pull request already links (`Fixes #<n>` or an
-`agent/fix-<n>` branch), and issues carrying any of these labels:
+issues, bot-filed issues, issues an open pull request already links (closing text in a pull request body,
+a linked pull request from the Development panel, or an `agent/fix-<n>` branch),
+and issues carrying any of these labels:
 
 `security`, `needs-info`, `needs-repro`, `duplicate`, `invalid`, `wontfix`, `tracker`,
 `proposal`, `not claimable`, `in progress`, `agent-wip`, `do-not-merge`.
@@ -61,10 +68,13 @@ workflow is restored upstream, the `/claim` line is already in the comment.)
 The agent itself stops without a branch when the report is security-sensitive, vague,
 missing information, a duplicate, or plainly over the ~3000-line pull request limit: it
 comments what is needed, applies `needs-info`/`needs-repro`/`security`, and releases the
-claim. On failure the workflow releases the claim automatically (`if: failure()` step).
+claim. On failure or cancellation the workflow releases the claim automatically,
+but only after verifying this run still holds it (assignee + `agent-wip` label).
 
 To keep a human issue away from the fixer after the fact: assign it, or add `needs-info`
-(and remove `agent-wip`/the assignee to fully release).
+(and remove `agent-wip`/the assignee to fully release). Those changes only prevent
+future runs; they do not stop a run already in progress — cancel that run in the
+Actions tab to stop it now.
 
 ## Reviewer: which pull requests, and when it merges
 

@@ -24,6 +24,14 @@ jobs:
       reason: ${{ steps.decide.outputs.reason }}
       issue_number: ${{ steps.decide.outputs.issue_number }}
     steps:
+      - name: Require AGENT_GITHUB_TOKEN
+        env:
+          AGENT_GITHUB_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+        run: |
+          if [ -z "$AGENT_GITHUB_TOKEN" ]; then
+            echo "::error::Repository secret AGENT_GITHUB_TOKEN is not set (see docs/agent-workflow.md). Refusing to run with a fallback token."
+            exit 1
+          fi
       # Always the base branch's copy of the script, never issue/PR-controlled code.
       - uses: actions/checkout@v4
         with:
@@ -57,7 +65,7 @@ jobs:
 
   fix:
     needs: preflight
-    if: needs.preflight.outputs.run == 'true'
+    if: vars.AGENT_AUTOMATION_ENABLED != 'false' && needs.preflight.outputs.run == 'true'
     runs-on: ubuntu-latest
     timeout-minutes: 240
     concurrency:
@@ -79,17 +87,38 @@ jobs:
           fetch-depth: 0
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
 
+      # The concurrency slot is acquired when this job starts, which may be long after
+      # preflight ran (queued runs). Re-run the same gate now, before claiming: if the
+      # issue was assigned, labelled, or linked to a PR meanwhile, fail without claiming.
+      - name: Re-check issue eligibility after queueing
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ needs.preflight.outputs.issue_number }}
+        run: |
+          out="$(python3 tools/ci/agent_fix_preflight.py)"
+          echo "$out"
+          case "$out" in
+            *run=false*)
+              echo "::error::Issue eligibility changed since preflight; not claiming it."
+              exit 1
+              ;;
+          esac
+
       - name: Claim the issue (assign + label + comment)
         id: claim
         run: |
           gh label create agent-wip --force --color BFD4F2 --description "Automated agent is working on this" >/dev/null 2>&1 || true
           owner="$(gh api user --jq .login)"
+          [ -n "$owner" ] || { echo "::error::failed to determine token owner"; exit 1; }
           echo "owner=$owner" >> "$GITHUB_OUTPUT"
           gh issue edit "$AGENT_ISSUE_NUMBER" --add-assignee "$owner" --add-label agent-wip
           gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: /claim
-          Claimed by the automated fixer (@$owner, Muse Ember 1.1 Free via OpenCode Go). It will work on branch \`agent/fix-$AGENT_ISSUE_NUMBER\` and open a pull request; a separate reviewer agent then reviews it with CodeRabbit. To stop it, remove the assignee or add the \`needs-info\` label."
+          Claimed by the automated fixer (@$owner, Muse Ember 1.1 Free via OpenCode Go). It will work on branch \`agent/fix-$AGENT_ISSUE_NUMBER\` and open a pull request; a separate reviewer agent then reviews it with CodeRabbit. To stop a run already in progress, cancel this run in the Actions tab; removing the assignee or adding the \`needs-info\` label only prevents future runs."
+          email="$(gh api user --jq '"\(.id)+\(.login)@users.noreply.github.com"')"
+          [ -n "$email" ] || { echo "::error::failed to determine the noreply email for $owner"; exit 1; }
           git config user.name "$owner"
-          git config user.email "$(gh api user --jq '\(.id)+\(.login)@users.noreply.github.com')"
+          git config user.email "$email"
 
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
@@ -98,6 +127,7 @@ jobs:
         run: |
           curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
           echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          export PATH="$HOME/.opencode/bin:$PATH"
           opencode --version
 
       - name: Check the model is available on this OpenCode Go key
@@ -117,9 +147,24 @@ jobs:
           [ -f "$prompt" ] || prompt=.agent-head/.github/agent-prompts/fix.md
           opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-fix #$AGENT_ISSUE_NUMBER" "$(cat "$prompt")"
 
-      - name: Release the claim if the fixer failed
-        if: failure()
+      - name: Release the claim if the fixer failed or was cancelled
+        if: ${{ failure() || cancelled() }}
         run: |
           owner="${{ steps.claim.outputs.owner }}"
+          if [ -z "$owner" ]; then
+            echo "Claim step produced no owner; this run did not acquire the claim, nothing to release."
+            exit 0
+          fi
+          issue_json="$(gh api "repos/${GITHUB_REPOSITORY}/issues/${AGENT_ISSUE_NUMBER}")"
+          assignees="$(printf '%s' "$issue_json" | jq -r '[.assignees[].login] | join(",")')"
+          labels="$(printf '%s' "$issue_json" | jq -r '[.labels[].name] | join(",")')"
+          case ",$assignees," in
+            *,"$owner",*) ;;
+            *) echo "Token owner is no longer the assignee; leaving the claim as-is."; exit 0 ;;
+          esac
+          case ",$labels," in
+            *",agent-wip,"*) ;;
+            *) echo "agent-wip label is no longer present; leaving the claim as-is."; exit 0 ;;
+          esac
           gh issue edit "$AGENT_ISSUE_NUMBER" --remove-assignee "$owner" --remove-label agent-wip || true
-          gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: the automated fixer failed on this issue (see the agent-fix workflow run). Released the claim; a human or a manual workflow_dispatch retry can pick it up." || true
+          gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: the automated fixer failed or was cancelled on this issue (see the agent-fix workflow run). Released the claim; a human or a manual workflow_dispatch retry can pick it up." || true

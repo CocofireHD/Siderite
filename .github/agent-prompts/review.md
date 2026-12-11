@@ -20,7 +20,7 @@ pull request size, proof). Check the diff itself with `gh pr diff`, never from m
   `.github/workflows/agent-review.yml`, `.github/agent-prompts/` or `tools/ci/agent_*preflight.py`;
   request a human instead. Never merge a diff containing secrets, `.local/`, jars, assets or
   decompiled Mojang sources.
-- Record the head SHA now (`gh pr view --json headRefOid`). Before merging, re-read it.
+- Record the head SHA now as REVIEWED_SHA (`gh pr view --json headRefOid --jq .headRefOid`). Before merging, re-read it.
   If it changed since you started, do not merge: comment that the head moved and stop
   (the new push triggers a fresh review).
 
@@ -28,8 +28,12 @@ pull request size, proof). Check the diff itself with `gh pr diff`, never from m
 
 1. State: open, not draft, mergeable, base is the default branch, labels. Stop (comment why)
    if draft, closed, conflicted with no clean merge, or labelled `do-not-merge`/`wontfix`.
-2. Wait for checks: `gh pr checks "$AGENT_PR_NUMBER" --watch` until they finish. The required
-   `build` check must pass. Any required check failing or still pending blocks the merge.
+2. Wait for the required `build` check BY NAME: poll `gh pr checks "$AGENT_PR_NUMBER" --json name,bucket,state`
+   (about once a minute) and filter to the check named `build`, until its bucket is `pass` or `fail`.
+   Do NOT use unfiltered `gh pr checks --watch`: that also waits on this very `agent-review` check,
+   which cannot finish while you are running. `--watch --required` is only acceptable if you have first
+   confirmed the required set is exactly {build}. The `build` check must pass; it failing blocks the merge,
+   and if it is still pending when your time runs out, do not merge and say so.
 3. Wait for CodeRabbit on the current head: poll its reviews/comments
    (`gh pr view --json reviews,comments`) for up to about 15 minutes. If none arrives
    (CodeRabbit capacity is per-author and can be exhausted), say so in your review and
@@ -52,7 +56,8 @@ pull request size, proof). Check the diff itself with `gh pr diff`, never from m
 
 ## Merge rule
 
-Merge with `gh pr merge "$AGENT_PR_NUMBER" --squash` only when ALL hold at merge time:
+Merge with `gh pr merge "$AGENT_PR_NUMBER" --squash --match-head-commit "$REVIEWED_SHA"` only when ALL hold at merge time:
+(the named head must still match REVIEWED_SHA, so GitHub itself rejects the merge if the head moved)
 
 - every required check is green on the head SHA you reviewed, and that SHA is still head;
 - the pull request is open, non-draft, cleanly mergeable, default-branch based;
