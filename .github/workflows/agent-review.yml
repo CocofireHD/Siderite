@@ -1,0 +1,85 @@
+name: agent-review
+# Pull request -> independent review (alongside CodeRabbit) -> merge when checks are green.
+# See docs/agent-workflow.md. Fork pull requests have no secrets on pull_request events, so
+# they are only reviewed when a maintainer runs this workflow manually (workflow_dispatch).
+on:
+  pull_request:
+    types: [opened, ready_for_review, synchronize, reopened]
+  workflow_dispatch:
+    inputs:
+      pr_number:
+        description: "Pull request number to review"
+        required: true
+        type: string
+
+# Kill switch: set repository variable AGENT_AUTOMATION_ENABLED to "false" to stop both agents.
+jobs:
+  preflight:
+    if: vars.AGENT_AUTOMATION_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      reason: ${{ steps.decide.outputs.reason }}
+      pr_number: ${{ steps.decide.outputs.pr_number }}
+      manual: ${{ steps.decide.outputs.manual }}
+    steps:
+      # Always the base branch copy: a pull request must never control the gate that runs with a PAT.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.pr_number && 'main' || github.event.pull_request.base.ref }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - name: Decide whether the reviewer should take this pull request
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
+          REVIEW_MANUAL: ${{ inputs.pr_number && 'true' || 'false' }}
+        run: python3 tools/ci/agent_review_preflight.py
+
+  review:
+    needs: preflight
+    if: needs.preflight.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 180
+    concurrency:
+      group: agent-review-${{ needs.preflight.outputs.pr_number }}
+      cancel-in-progress: true
+    permissions:
+      contents: read
+      pull-requests: write
+      issues: write
+    env:
+      AGENT_MODEL: opencode-go/muse-ember-1.1-free
+      AGENT_PR_NUMBER: ${{ needs.preflight.outputs.pr_number }}
+      AGENT_REVIEW_MANUAL: ${{ needs.preflight.outputs.manual }}
+      GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    steps:
+      # Base branch only, no persisted credentials: the reviewer reads the diff and must
+      # never push to the PR branch or execute PR-controlled code with secrets present.
+      - uses: actions/checkout@v4
+        with:
+          ref: ${{ inputs.pr_number && 'main' || github.event.pull_request.base.ref }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: false
+
+      - name: Install OpenCode (V2)
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          opencode --version
+
+      - name: Check the model is available on this OpenCode Go key
+        run: opencode models | grep -Fx "$AGENT_MODEL"
+
+      - name: Review the pull request (and merge it if every gate passes)
+        run: |
+          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-review #$AGENT_PR_NUMBER" "$(cat .github/agent-prompts/review.md)"
+
+      - name: Say so if the reviewer itself failed
+        if: failure()
+        run: |
+          gh pr comment "$AGENT_PR_NUMBER" --body "🤖 Agent: the automated reviewer run failed before finishing (see the agent-review workflow run). This pull request was not merged by the reviewer." || true

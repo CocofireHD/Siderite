@@ -1,0 +1,97 @@
+name: agent-fix
+# Issue -> claim -> fix -> pull request. See docs/agent-workflow.md.
+# Triggered automatically for every new issue that agent_fix_preflight.py does not exclude,
+# or manually via "Run workflow" (issue_number) for a backfill/retry.
+on:
+  issues:
+    types: [opened]
+  workflow_dispatch:
+    inputs:
+      issue_number:
+        description: "Issue number to fix"
+        required: true
+        type: string
+
+# Kill switch: set repository variable AGENT_AUTOMATION_ENABLED to "false" to stop both agents.
+jobs:
+  preflight:
+    if: vars.AGENT_AUTOMATION_ENABLED != 'false'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+    outputs:
+      run: ${{ steps.decide.outputs.run }}
+      reason: ${{ steps.decide.outputs.reason }}
+      issue_number: ${{ steps.decide.outputs.issue_number }}
+    steps:
+      # Always the base branch's copy of the script, never issue/PR-controlled code.
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - name: Decide whether the fixer should take this issue
+        id: decide
+        env:
+          GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
+        run: python3 tools/ci/agent_fix_preflight.py
+
+  fix:
+    needs: preflight
+    if: needs.preflight.outputs.run == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 240
+    concurrency:
+      group: agent-fix-${{ needs.preflight.outputs.issue_number }}
+      cancel-in-progress: false
+    permissions:
+      contents: write
+      pull-requests: write
+      issues: write
+    env:
+      AGENT_MODEL: opencode-go/muse-ember-1.1-free
+      AGENT_ISSUE_NUMBER: ${{ needs.preflight.outputs.issue_number }}
+      GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: main
+          fetch-depth: 0
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+
+      - name: Claim the issue (assign + label + comment)
+        id: claim
+        run: |
+          gh label create agent-wip --force --color BFD4F2 --description "Automated agent is working on this" >/dev/null 2>&1 || true
+          owner="$(gh api user --jq .login)"
+          echo "owner=$owner" >> "$GITHUB_OUTPUT"
+          gh issue edit "$AGENT_ISSUE_NUMBER" --add-assignee "$owner" --add-label agent-wip
+          gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: /claim
+          Claimed by the automated fixer (@$owner, Muse Ember 1.1 Free via OpenCode Go). It will work on branch \`agent/fix-$AGENT_ISSUE_NUMBER\` and open a pull request; a separate reviewer agent then reviews it with CodeRabbit. To stop it, remove the assignee or add the \`needs-info\` label."
+          git config user.name "$owner"
+          git config user.email "$(gh api user --jq '\(.id)+\(.login)@users.noreply.github.com')"
+
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+
+      - name: Install OpenCode (V2)
+        run: |
+          curl -fsSL https://opencode.ai/v2/install | bash -s -- --no-modify-path
+          echo "$HOME/.opencode/bin" >> "$GITHUB_PATH"
+          opencode --version
+
+      - name: Check the model is available on this OpenCode Go key
+        run: opencode models | grep -Fx "$AGENT_MODEL"
+
+      - name: Fix the issue
+        run: |
+          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-fix #$AGENT_ISSUE_NUMBER" "$(cat .github/agent-prompts/fix.md)"
+
+      - name: Release the claim if the fixer failed
+        if: failure()
+        run: |
+          owner="${{ steps.claim.outputs.owner }}"
+          gh issue edit "$AGENT_ISSUE_NUMBER" --remove-assignee "$owner" --remove-label agent-wip || true
+          gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: the automated fixer failed on this issue (see the agent-fix workflow run). Released the claim; a human or a manual workflow_dispatch retry can pick it up." || true

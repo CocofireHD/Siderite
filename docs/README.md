@@ -97,6 +97,7 @@ To play, use [the launcher](../launcher/README.md); the project site is [playhor
 - [Paper and Bukkit porting ledger](paper-ledger.md): mapping of Paper/Bukkit plugin services to Horizon native-mod routes and limits.
 - [Fabric API mapping ledger](fabric-ledger.md): mapping of Fabric transfer, registry and data APIs onto Horizon's NeoForge-shaped parts and hooks.
 - [CI runners](ci-runners.md): which jobs run on GitHub's runners and which on ours (the CI VPS, playhorizon, the Mac mini), the `SELF_HOSTED_CI` switch, and where a fork's pull request may run.
+- [Automated issue fixing and reviewing](agent-workflow.md): the OpenCode Go fixer/reviewer agents, their preflight gates, secrets, kill switch and merge policy.
 - Area notes: [block behaviours and ticking](parity/blocks.md), [section meshing](parity/meshing.md), [redstone machines tick by tick](parity/redstone-diff.md), [the same seed in vanilla and Horizon](parity/world-compare.md).
 - [GPU noise parity](gpu-noise-parity.md): the WGSL Perlin probe, the locked per-adapter FMA contract and its coverage limits.
 - [RADV divergence](radv-divergence.md): explicit-FMA tolerance, backend probes and the remaining scope.
