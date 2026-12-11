@@ -637,7 +637,26 @@ pub(crate) fn session_tree(
         let node = tree.literal(profile, name);
         tree.executes(node, id);
     }
+    tps_commands(&mut tree, 0);
     tree
+}
+/// The permission `/tps` asks for, and for naming other players with
+/// `/tpsbar`: `/tick`'s (TickCommand's LEVEL_ADMINS).
+pub const TPS_PERMISSION: u8 = super::tree_misc::ADMINS;
+/// `/tps` and `/tpsbar`: always on Horizon's servers (Purpur's pair). `/tps`
+/// reports the tick trend; `/tpsbar` toggles a boss bar showing it. The bar
+/// is every player's own toggle; naming other players asks for
+/// [`TPS_PERMISSION`] at execution on the targets node, so the bare toggle
+/// stays reachable without it.
+fn tps_commands(d: &mut Dispatcher, root: usize) {
+    let tps = d.literal(root, "tps");
+    d.requires(tps, TPS_PERMISSION);
+    d.executes(tps, "tps");
+    let bar = d.literal(root, "tpsbar");
+    d.executes(bar, "tpsbar");
+    let targets = d.argument(bar, "targets", PLAYERS);
+    d.requires_execution(targets, TPS_PERMISSION);
+    d.executes(targets, "tpsbar");
 }
 /// Whether this process is a dedicated server, whose tree has the dedicated
 /// commands (`/op`, `/ban`, `/whitelist`...). Single player's server thread

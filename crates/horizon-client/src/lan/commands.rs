@@ -49,7 +49,7 @@ pub struct CommandTree {
 
 /// Extend mod commands with game-session tooling, never vanilla's parity tree.
 pub(super) fn with_session_tools(extra: &Value) -> Value {
-    use crate::command::vanilla::{MODPROFILE_ACTIONS, MODPROFILE_PERMISSION};
+    use crate::command::vanilla::{MODPROFILE_ACTIONS, MODPROFILE_PERMISSION, TPS_PERMISSION};
     let children: serde_json::Map<_, _> = MODPROFILE_ACTIONS
         .into_iter()
         .map(|(name, _)| {
@@ -63,6 +63,21 @@ pub(super) fn with_session_tools(extra: &Value) -> Value {
     root["children"]["modprofile"] = serde_json::json!({
         "type":"literal", "permissions":{"permission":{"level":MODPROFILE_PERMISSION.1}},
         "children": children
+    });
+    // Always on (Purpur's pair, as in the session dispatcher): `/tps` at
+    // `/tick`'s level (admins), `/tpsbar` for everyone with its targets
+    // runnable only at that level (`execution_level` keeps the node).
+    root["children"]["tps"] = serde_json::json!({
+        "type":"literal", "executable":true,
+        "permissions":{"type":"require", "permission":{"level":"admins"}}
+    });
+    root["children"]["tpsbar"] = serde_json::json!({
+        "type":"literal", "executable":true,
+        "children": {"targets": {
+            "type": "argument", "parser": "minecraft:entity",
+            "properties": {"amount": "multiple", "type": "players"},
+            "executable": true, "execution_level": TPS_PERMISSION
+        }}
     });
     root
 }
@@ -460,6 +475,27 @@ mod tests {
                 .count(),
             2
         );
+    }
+
+    #[test]
+    fn tps_commands_are_always_in_the_network_tree() {
+        let report: Value = serde_json::json!({"type":"root","children":{}});
+        let tree = CommandTree { root: report };
+        let builtin = Builtin::default();
+        let tools = with_session_tools(&serde_json::json!({"type":"root","children":{}}));
+        // A player sees only their own toggle; an admin (level 3, `/tick`'s)
+        // also sees `/tps` and a runnable targets argument.
+        let player = tree.packet_with(0, false, &builtin, &tools);
+        let targets = player.nodes.iter().find(|n| n.name == "targets").unwrap();
+        let bar = player.nodes.iter().find(|n| n.name == "tpsbar").unwrap();
+        assert!(bar.executable, "the bare toggle runs for everyone");
+        assert!(!targets.executable, "naming players needs the permission");
+        assert!(player.nodes.iter().all(|n| n.name != "tps"));
+        let admin = tree.packet_with(3, false, &builtin, &tools);
+        let tps = admin.nodes.iter().find(|n| n.name == "tps").unwrap();
+        assert!(tps.executable && tps.restricted);
+        let targets = admin.nodes.iter().find(|n| n.name == "targets").unwrap();
+        assert!(targets.executable);
     }
 
     #[test]
