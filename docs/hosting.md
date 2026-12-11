@@ -204,6 +204,7 @@ keep = 12                    # automatic backups kept; backups made by hand are 
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
+auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so
 
 [panel]
 bind = "127.0.0.1:8130"      # this computer only, or a tailnet address (100.x); "" turns it off
@@ -510,9 +511,14 @@ can't join through it. The game's own port is private: a login that doesn't come
 The server restarts the game by itself if it crashes: after 5 s, then waiting longer each time, up to 5
 minutes. It keeps the crash report and gives up after 5 crashes in 10 minutes, and `status` says why.
 
-**Updates** (a server installed with the install script). The server checks for a newer release a minute
-after it starts and every 6 hours after, and says so in its log, in `status` and in the panel; it never
-updates by itself. `horizon-server update --check` (add `--json` for machine output) asks once. `horizon-server update`:
+**Updates** (a server installed with the install script). The server checks for a newer release at startup
+and every 6 hours after, and says so in its log, in `status` and in the panel. With `updates.auto_download = true`
+in `server.toml` (the default), it installs a newer release by itself exactly as `horizon-server update` does
+below — downloaded and checked against its signed SHA-256, the world backed up, the game restarted on it and,
+if the new game doesn't come up, back to the release it was on. Set it to `false`
+(`horizon-server config set updates.auto_download=false`, taken at once) to only be told, and
+`HORIZON_NO_UPDATE_CHECK=1` in the server's environment turns the check — and any automatic download — off.
+`horizon-server update --check` (add `--json` for machine output) asks once. `horizon-server update`:
 
 1. downloads the current Nightly and checks it against its signed SHA-256;
 2. stops the game, backs up the world (`backups/<time>-before-<release>.zip`) and switches to the new
@@ -526,7 +532,7 @@ and puts the world back as it was just before the switch (the world the new game
 archive you have, such as your own build. A server still on a release from before the last dated one doesn't know
 that 0.2 comes after the dated releases and says it is up to date: run `horizon-server update --version v0.2.0`
 once ([versioning](versioning.md)). A stopped server is switched and starts on the new release next
-time. Set `HORIZON_NO_UPDATE_CHECK=1` in the server's environment to turn the check off.
+time.
 
 ## 6. Web panel
 

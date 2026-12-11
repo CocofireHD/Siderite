@@ -351,6 +351,10 @@ mod tests {
             toml::Value::Boolean(false)
         );
         assert_eq!(
+            parse_change(&t, "updates.auto_download=off").unwrap().2,
+            toml::Value::Boolean(false)
+        );
+        assert_eq!(
             parse_change(&t, "server.motd= Friends only ").unwrap().2,
             toml::Value::String("Friends only".into())
         );

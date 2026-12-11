@@ -448,8 +448,9 @@ impl Shared {
         self.restart.store(true, Ordering::SeqCst);
     }
 
-    /// `POST /api/v1/update`: switches to `tag`, or downloads the newest release first.
-    fn start_update(
+    /// `POST /api/v1/update`: switches to `tag`, or downloads the newest release first. The
+    /// supervisor's automatic download (`updates.auto_download`) starts the same path with no tag.
+    pub(crate) fn start_update(
         self: &Arc<Self>,
         tag: Option<String>,
         timeout: Duration,

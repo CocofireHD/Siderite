@@ -48,6 +48,8 @@ Usage: horizon-server [--dir DIR] <command>
   update [--check [--json]] [--version TAG] [--timeout SECONDS]
               Install the newest release (checked against GitHub's SHA-256), back up the world and
               restart on it; goes back by itself if the game isn't up within the timeout (300 s).
+              At startup and every 6 hours the supervisor checks by itself and, while
+              updates.auto_download is on (the default), installs a newer release the same way.
               --archive FILE --version NAME installs an archive you have
   rollback    Back to the release used before the update
   config [--json]
@@ -137,6 +139,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | Key | Default | In `server.properties` | What it does |
 | --- | --- | --- | --- |
 | `keep` | `1` |  | other releases kept by updates, besides the one in use and the one rollback goes to |
+| `auto_download` | `true` |  | true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so |
 
 ### `[panel]`
 

@@ -69,6 +69,7 @@ keep = 12                    # automatic backups kept (backups made by hand are 
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
+auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so
 
 [panel]
 bind = "127.0.0.1:8130"      # the web panel: this computer only, or a tailnet address (100.x); "" turns it off
@@ -682,11 +683,18 @@ pub struct Updates {
     /// Releases kept in `releases/` after an update besides the one in use and the one `rollback` goes
     /// back to (the supervisor's update pruning policy).
     pub keep: u32,
+    /// True (the default): a newer release found by the supervisor's check at startup (and then
+    /// every 6 hours) is downloaded, the world backed up and the game restarted on it, going back
+    /// to the release before if the new game doesn't come up. False: the check only says so.
+    pub auto_download: bool,
 }
 
 impl Default for Updates {
     fn default() -> Self {
-        Self { keep: 1 }
+        Self {
+            keep: 1,
+            auto_download: true,
+        }
     }
 }
 
@@ -1086,6 +1094,7 @@ pub fn render(config: &Config) -> String {
         ("backups", "every"),
         ("backups", "keep"),
         ("updates", "keep"),
+        ("updates", "auto_download"),
         ("panel", "bind"),
         ("panel", "allow_public"),
         ("api", "bind"),
@@ -1724,6 +1733,21 @@ level-type = "minecraft:amplified"
     fn template_is_the_default() {
         assert_eq!(Config::parse(TEMPLATE).unwrap(), Config::default());
         assert_eq!(render(&Config::default()), TEMPLATE);
+    }
+
+    #[test]
+    fn automatic_download_is_on_unless_turned_off() {
+        assert!(Config::default().updates.auto_download);
+        let mut off = Config::default();
+        off.updates.auto_download = false;
+        assert_eq!(Config::parse(&render(&off)).unwrap(), off);
+        // A server.toml from before the setting reads as on.
+        let without: String = TEMPLATE
+            .lines()
+            .filter(|line| !line.starts_with("auto_download"))
+            .collect::<Vec<_>>()
+            .join("\n");
+        assert!(Config::parse(&without).unwrap().updates.auto_download);
     }
 
     /// docs/hosting.md shows `server.toml` with its defaults in the `toml` block that starts with `[server]`:
