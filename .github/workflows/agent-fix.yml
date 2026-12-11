@@ -166,5 +166,10 @@ jobs:
             *",agent-wip,"*) ;;
             *) echo "agent-wip label is no longer present; leaving the claim as-is."; exit 0 ;;
           esac
+          linked="$(gh pr list --state open --head "agent/fix-${AGENT_ISSUE_NUMBER}" --json number --jq 'length')"
+          if [ "$linked" != "0" ]; then
+            echo "An open PR from agent/fix-${AGENT_ISSUE_NUMBER} exists; keeping the claim until it merges or is closed."
+            exit 0
+          fi
           gh issue edit "$AGENT_ISSUE_NUMBER" --remove-assignee "$owner" --remove-label agent-wip || true
           gh issue comment "$AGENT_ISSUE_NUMBER" --body "🤖 Agent: the automated fixer failed or was cancelled on this issue (see the agent-fix workflow run). Released the claim; a human or a manual workflow_dispatch retry can pick it up." || true

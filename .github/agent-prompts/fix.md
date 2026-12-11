@@ -68,6 +68,9 @@ or `security`). Then release the claim yourself and stop:
 ## Hard rules
 
 - Never merge your own pull request, never approve it, never push to `main`.
+- Never use web search or ask questions: this run is non-interactive, and an input
+  request it cannot answer cancels the run (exit 1) even when the work is done.
+  Use only the local code, docs, and `gh`.
 - Never weaken tests, checks, branch protection, or these workflows to make something pass.
 - If you cannot finish: open the draft pull request with your findings, or use the stop path
   (comment + release the claim). A failed run must leave a readable trail on the issue, not silence.
