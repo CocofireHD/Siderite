@@ -393,6 +393,14 @@ their clients complete them, as they do the [mute commands](chat-filter.md#mutin
 To generate the world around spawn ahead of the players, Horizon has its own `pregen` command, off until
 `server.toml` has `horizon-pregen = true` under `[properties]`: `horizon-server cmd pregen start 2500`
 ([pregeneration](pregeneration.md)).
+
+Horizon also always offers Purpur's server-health pair, on single-player, LAN and dedicated servers alike:
+`/tps` (operators, at `/tick`'s permission) reports TPS over the last 1, 5 and 15 minutes and the MSPT
+average and p50/p95/p99 over the last 100 ticks, each value coloured by health. `/tpsbar` toggles a boss
+bar for the player who runs it, showing the 1-minute TPS, the MSPT average and their own ping (filled by
+the headroom left in the tick budget, coloured by the TPS tier, refreshed once a second); an operator
+may toggle it for other players with `/tpsbar @a`. The bar is a session toggle only: it is not saved and
+goes away when the player disconnects.
 To let only the Horizon client join, set `horizon-clients-only = true` under `[properties]` (off by default).
 Other clients are turned away while they connect with "This server is for the Horizon client:
 playhorizon.dev", and the console says which client it was. The check reads the brand a client names itself

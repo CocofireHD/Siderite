@@ -354,6 +354,42 @@ fn modprofile_session_command_requires_admin_permission() {
     }
 }
 #[test]
+fn tps_session_commands_keep_their_permissions_out_of_the_parity_tree() {
+    let rules = horizon_client_core::gamerules::RuleRegistry::vanilla();
+    let session = vanilla::session_dispatcher(&rules, &[]);
+    assert!(vanilla::dispatcher().find("tps").is_none());
+    assert!(vanilla::dispatcher().find("tpsbar").is_none());
+    assert!(vanilla::release_dispatcher().find("tps").is_none());
+    for permission in 0..=4 {
+        let mut registry = reg();
+        registry.permission = permission;
+        // `/tps` is `/tick`'s permission (admins, 3).
+        let parse = session.parse("tps", &registry);
+        if permission < 3 {
+            assert!(parse.executable().is_err(), "tps at {permission}");
+        } else {
+            assert_eq!(parse.executable().unwrap().1, "tps", "tps at {permission}");
+        }
+        // `/tpsbar` alone is everyone's toggle; naming players is not.
+        let parse = session.parse("tpsbar", &registry);
+        assert_eq!(
+            parse.executable().unwrap().1,
+            "tpsbar",
+            "tpsbar at {permission}"
+        );
+        let parse = session.parse("tpsbar @a", &registry);
+        if permission < 3 {
+            assert!(parse.executable().is_err(), "tpsbar @a at {permission}");
+        } else {
+            assert_eq!(
+                parse.executable().unwrap().1,
+                "tpsbar",
+                "tpsbar @a at {permission}"
+            );
+        }
+    }
+}
+#[test]
 fn session_dispatchers_respect_feature_flags() {
     let first = horizon_client_core::gamerules::RuleRegistry::vanilla();
     let second = horizon_client_core::gamerules::RuleRegistry::vanilla();
