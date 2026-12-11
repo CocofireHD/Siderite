@@ -18,6 +18,9 @@ new issue ──► agent-fix ──► claim (assign + label + branch agent/fix
 ## Setup (one time, nothing works until this is done)
 
 Workflows only trigger from the default branch, so merge these files to `main` first.
+Until then, pull-request-triggered runs fall back to the gate-script/prompt copy from
+the pull request head when the base branch does not have them yet (bootstrap only; the
+base copy is always preferred when present, and the fallback fails closed to run=false).
 Then add two repository secrets (Settings -> Secrets and variables -> Actions):
 
 1. `OPENCODE_API_KEY` — an OpenCode Go API key (OpenCode Console -> Go -> API keys).

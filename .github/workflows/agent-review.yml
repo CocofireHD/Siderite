@@ -30,6 +30,15 @@ jobs:
         with:
           ref: ${{ inputs.pr_number && 'main' || github.event.pull_request.base.ref }}
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - name: Fallback copy of the gate script from the pull request head (bootstrap only)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: .agent-head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Decide whether the reviewer should take this pull request
         id: decide
         env:
@@ -37,7 +46,18 @@ jobs:
           GH_REPO: ${{ github.repository }}
           PR_NUMBER: ${{ github.event.pull_request.number || inputs.pr_number }}
           REVIEW_MANUAL: ${{ inputs.pr_number && 'true' || 'false' }}
-        run: python3 tools/ci/agent_review_preflight.py
+        run: |
+          if [ -f tools/ci/agent_review_preflight.py ]; then
+            python3 tools/ci/agent_review_preflight.py
+          elif [ -f .agent-head/tools/ci/agent_review_preflight.py ]; then
+            echo "Base branch has no preflight script yet; using the copy from the pull request head."
+            python3 .agent-head/tools/ci/agent_review_preflight.py
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "reason=no preflight script on base or head" >> "$GITHUB_OUTPUT"
+            echo "pr_number=$PR_NUMBER" >> "$GITHUB_OUTPUT"
+            echo "manual=$REVIEW_MANUAL" >> "$GITHUB_OUTPUT"
+          fi
 
   review:
     needs: preflight
@@ -75,9 +95,20 @@ jobs:
       - name: Check the model is available on this OpenCode Go key
         run: opencode models | grep -Fx "$AGENT_MODEL"
 
+      - name: Fallback prompt copy from the pull request head (bootstrap only)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: .agent-head
+          ref: ${{ github.event.pull_request.head.sha || github.sha }}
+          repository: ${{ github.event.pull_request.head.repo.full_name || github.repository }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Review the pull request (and merge it if every gate passes)
         run: |
-          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-review #$AGENT_PR_NUMBER" "$(cat .github/agent-prompts/review.md)"
+          prompt=.github/agent-prompts/review.md
+          [ -f "$prompt" ] || prompt=.agent-head/.github/agent-prompts/review.md
+          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-review #$AGENT_PR_NUMBER" "$(cat "$prompt")"
 
       - name: Say so if the reviewer itself failed
         if: failure()

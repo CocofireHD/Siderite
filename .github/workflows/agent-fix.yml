@@ -29,13 +29,31 @@ jobs:
         with:
           ref: main
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+      - name: Fallback copy of the gate script from the event ref (bootstrap only)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: .agent-head
+          ref: ${{ github.sha }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Decide whether the fixer should take this issue
         id: decide
         env:
           GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
           GH_REPO: ${{ github.repository }}
           ISSUE_NUMBER: ${{ github.event.issue.number || inputs.issue_number }}
-        run: python3 tools/ci/agent_fix_preflight.py
+        run: |
+          if [ -f tools/ci/agent_fix_preflight.py ]; then
+            python3 tools/ci/agent_fix_preflight.py
+          elif [ -f .agent-head/tools/ci/agent_fix_preflight.py ]; then
+            echo "Base branch has no preflight script yet; using the copy from the event ref."
+            python3 .agent-head/tools/ci/agent_fix_preflight.py
+          else
+            echo "run=false" >> "$GITHUB_OUTPUT"
+            echo "reason=no preflight script on base or event ref" >> "$GITHUB_OUTPUT"
+            echo "issue_number=$ISSUE_NUMBER" >> "$GITHUB_OUTPUT"
+          fi
 
   fix:
     needs: preflight
@@ -85,9 +103,19 @@ jobs:
       - name: Check the model is available on this OpenCode Go key
         run: opencode models | grep -Fx "$AGENT_MODEL"
 
+      - name: Fallback prompt copy from the event ref (bootstrap only)
+        continue-on-error: true
+        uses: actions/checkout@v4
+        with:
+          path: .agent-head
+          ref: ${{ github.sha }}
+          token: ${{ secrets.AGENT_GITHUB_TOKEN }}
+          persist-credentials: false
       - name: Fix the issue
         run: |
-          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-fix #$AGENT_ISSUE_NUMBER" "$(cat .github/agent-prompts/fix.md)"
+          prompt=.github/agent-prompts/fix.md
+          [ -f "$prompt" ] || prompt=.agent-head/.github/agent-prompts/fix.md
+          opencode run --standalone --auto --model "$AGENT_MODEL" --title "agent-fix #$AGENT_ISSUE_NUMBER" "$(cat "$prompt")"
 
       - name: Release the claim if the fixer failed
         if: failure()
