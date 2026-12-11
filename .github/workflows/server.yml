@@ -13,7 +13,7 @@ jobs:
       - name: Build the server, the headless engine and the preparer
         run: |
           cargo build --release -p horizon-server
-          cargo build --release -p horizon-game --no-default-features --bin horizon-client
+          cargo build --release -p horizon-game --no-default-features --features upstream-parallel-mobs --bin horizon-client
           cargo build --release -p horizon-prepare
       - name: Server CLI answers
         run: ./target/release/horizon-server --help

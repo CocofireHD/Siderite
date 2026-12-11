@@ -72,11 +72,14 @@ the tick average to 0.0-0.2 ms. Marginal RAM is roughly 10 MB per clustered play
 
 Two worst cases on the same machine, both generation-bound rather than player-bound:
 
-- **25 explore bots at full speed** (22 blocks/s into fresh terrain): 401 new chunks/s,
-  MSPT average 204.7 ms, **4.9 TPS**. The server spends its tick making terrain; players
-  flying fast through ungenerated chunks feel this on any hardware (upstream's Linux
-  pass B measured 329 chunks/s at 56 ms on a 5600X - the Windows gap here is unexplained
-  beyond generation dominating the tick).
+- **25 explore bots at full speed** (22 blocks/s into fresh terrain) initially read
+  204.7 ms / 4.9 TPS; that run is an outlier (the same scenario re-ran at 61-70 ms
+  serial, 55 ms with the parallel tick, on an otherwise idle machine - the first run
+  coincided with other load on this PC). Even the clean runs are over the 50 ms budget
+  while generating ~600 chunks/s, so this is fixed rather than documented away: see
+  "Later on 2026-12-11" below. Upstream's Linux pass B measured 329 chunks/s at 56 ms
+  on a 5600X, also over budget - Horizon has always spent tick on terrain here where
+  vanilla and Paper make players wait instead.
 - **25 mixed bots spread over 2000x2000** (90 s warm-up): MSPT average 65.1 ms,
   **15.4 TPS**, against 15.2 ms clustered. Each far-apart player brings a full
   simulation area; with only a 30 s warm-up the same run averaged 149 ms while the
@@ -103,6 +106,35 @@ cap is separate: `max-players` defaults to 20 (vanilla's default) in
 `server.properties` - raise it for more. One wart from these runs: after the 100-bot
 PC run the bench's stop left an engine process idle at ~0.5 GB (killed by hand);
 the supervisor stop path on Windows is worth a second look.
+
+### Later on 2026-12-11: holding 20 TPS while exploring
+
+A profile of the explore run showed the tick was not generation-bound (workers:
+generate 1.9 cores, decorate 0.9, light 0.5; streaming plan/commit ~4 ms/tick) but
+simulation-bound over the ~10,000 resident chunks the explorers dragged with them:
+`tick_mobs` 21.9 ms (natural spawning attempts 10.7 ms), `tick_blocks` 16.9 ms.
+Two changes, both now in the build:
+
+- The `upstream-parallel-mobs` feature (natural-spawning lanes) is built into
+  Siderite's engine and `parallel_tick` defaults to true. It did not compile at the
+  synced upstream pin (a duplicated `entity_tags` binding in `creatures/prep.rs`,
+  fixed here). Spawning dropped to 2.6 ms/tick in the profile; clustered loads also
+  improve (mixed 25: 15.2 -> 10.3 ms serial-to-parallel on the fast profile, 50:
+  22.4 -> 15.4 ms, 10: 8.6 -> 7.7 ms - the 2026-12-10 note above measured the knob
+  without these lanes). Caveat, as upstream documents: mob spawn rolls use
+  per-chunk/mob randoms, so a world's mobs differ from a serial vanilla run's.
+- Chunk admission is paced by the tick budget on a dedicated server: while the
+  rolling tick average is over ~38 ms, only a few generated columns join the
+  simulation per tick (more deferred results wait one tick each), uncapped again
+  as ticks recover. Players flying into fresh terrain wait for chunks - measured
+  waited ticks went 0 -> 84/s - instead of the simulated area growing past budget.
+
+Release build, defaults as shipped (no environment overrides), same explore
+scenario: **MSPT average 44.6 ms, P95 54.8 ms, 20 TPS**, 460 chunks/s sent
+(395 new/s on the fast profile), against 69.7 ms serial and 55.4 ms
+parallel-unpaced. Mixed 25 on the same release build: 13.5 ms average. The Pi
+numbers above are the serial build; it would benefit from the same default, at
+the cost of helper threads competing with its other services.
 
 Reproduce the PC table with
 `py -3 tools/server_bench.py --servers horizon --bots 0,10,25,50,100 --behaviour mixed --explore-speed 4 --join-every 0.5 --warmup 30 --seconds 60`

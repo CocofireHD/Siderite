@@ -914,6 +914,14 @@ pub struct Streaming {
     queue_basis: forced_ring::Basis,
     finishing: FxHashSet<(i32, i32)>,
     decorates: bool,
+    /// How many generated columns one update may admit (hand ready protos
+    /// to the finish jobs, and install finished generations).
+    /// `usize::MAX` unless a devoted server paces admission by its tick
+    /// budget (the serving tick in `levels.rs`): a column joins the
+    /// simulation only once admitted, so capping this caps how fast the
+    /// simulated area grows while ticks run over budget, and players wait
+    /// for terrain instead of the tick melting.
+    pub finalize_per_update: usize,
     /// `ChunkGenerator::decorates_beside_final`.
     saves_beside_final: bool,
     lighting: FxHashMap<(i32, i32), u64>,
@@ -1569,6 +1577,7 @@ impl Streaming {
             queue_basis: Default::default(),
             finishing: Default::default(),
             decorates: generator.decorates(),
+            finalize_per_update: usize::MAX,
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
             meshing: Default::default(),
@@ -2185,9 +2194,34 @@ impl Streaming {
         self.requeue();
         self.relight_edits(world);
         hz_laps.lap("st_relight_edits");
-        let deferred = std::mem::take(&mut self.deferred).into_iter();
+        let mut deferred: Vec<Done> = std::mem::take(&mut self.deferred);
         let mut received = std::mem::take(&mut self.received_scratch);
         self.shared.done.take_into(&mut received);
+        if self.finalize_per_update != usize::MAX {
+            // Admit at most the budget of generated columns this update:
+            // the deferred excess (and any beyond the budget here) waits
+            // in `self.deferred` for the next one, still ahead of newer
+            // results. Every other result kind flows as before.
+            let mut admitted = deferred
+                .iter()
+                .filter(|done| matches!(done, Done::Generated(_)))
+                .count();
+            let mut kept: Vec<Done> = Vec::with_capacity(received.len());
+            let mut excess: Vec<Done> = Vec::new();
+            for done in received.drain(..) {
+                if matches!(done, Done::Generated(_)) && admitted >= self.finalize_per_update {
+                    excess.push(done);
+                    continue;
+                }
+                if matches!(done, Done::Generated(_)) {
+                    admitted += 1;
+                }
+                kept.push(done);
+            }
+            received = kept.into();
+            self.deferred = excess;
+        }
+        let deferred = deferred.into_iter();
         self.resume_plan_update(
             world,
             PlanResume {
@@ -2442,7 +2476,13 @@ impl Streaming {
                     }
                 }
             }
+            let mut submitted = 0usize;
+            let mut deferred: Vec<(i32, i32)> = Vec::new();
             for (x, z) in finalize.drain(..) {
+                if submitted >= self.finalize_per_update {
+                    deferred.push((x, z));
+                    continue;
+                }
                 let proto = self
                     .protos
                     .remove(&(x, z))
@@ -2452,7 +2492,9 @@ impl Streaming {
                 self.finishing.insert((x, z));
                 self.written.remove(&(x, z));
                 self.submit(Some((x, z)), 0, Job::Finish(proto));
+                submitted += 1;
             }
+            finalize.extend(deferred);
             self.finalize_scratch = finalize;
         }
         hz_laps.lap("st_finalize");
