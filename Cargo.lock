@@ -169,7 +169,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1151,7 +1151,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1637,6 +1637,18 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-antidupe"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "horizon-core",
+ "log",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "horizon-assets"
 version = "0.1.0"
 dependencies = [
@@ -1692,6 +1704,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -1743,6 +1756,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "socket2 0.5.10",
  "tempfile",
  "toml",
  "ureq",
@@ -1785,6 +1799,7 @@ dependencies = [
  "horizon-hooks",
  "horizon-mod-api-macros",
  "horizon-theme",
+ "horizon-threads",
  "log",
  "png",
  "winit",
@@ -1807,6 +1822,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -1860,6 +1876,7 @@ dependencies = [
  "sha2",
  "shlex",
  "smallvec",
+ "socket2 0.5.10",
  "tempfile",
  "unicode-bidi",
  "ureq",
@@ -1963,6 +1980,7 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1",
  "ureq",
 ]
 
@@ -2144,6 +2162,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.0"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2417,7 +2436,10 @@ name = "horizon-release-sign"
 version = "0.1.0"
 dependencies = [
  "base64",
+ "libc",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
@@ -2428,8 +2450,8 @@ dependencies = [
  "base64",
  "chrono",
  "getrandom 0.3.4",
+ "horizon-addresses",
  "horizon-anticheat",
- "horizon-chat-filter",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -2461,7 +2483,9 @@ dependencies = [
  "horizon-world",
  "log",
  "serde",
+ "toml",
  "ureq",
+ "url",
  "windows-sys 0.61.2",
 ]
 
@@ -2471,7 +2495,7 @@ version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
- "horizon-chat-filter",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
@@ -2510,6 +2534,9 @@ dependencies = [
 [[package]]
 name = "horizon-system"
 version = "0.1.0"
+dependencies = [
+ "horizon-threads",
+]
 
 [[package]]
 name = "horizon-telemetry"
@@ -2553,6 +2580,7 @@ dependencies = [
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",
@@ -3839,7 +3867,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4595,7 +4623,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5104,7 +5132,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6118,7 +6146,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
