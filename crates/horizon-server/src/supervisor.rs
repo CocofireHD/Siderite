@@ -629,7 +629,8 @@ fn should_auto_download(
 /// `HORIZON_NO_UPDATE_CHECK=1` turns the check off). It says so in the log and `status`; while
 /// `updates.auto_download` is on (read fresh at every check, so `config set` needs no restart) it
 /// also installs it by itself, through the same path as the panel's Update button: the newest
-/// release is downloaded and checked, the world backed up, the game restarted on it and, if it
+/// release is downloaded and checked, the world backed up, the game restarted on it once
+/// no-one is online (a manual update restarts at once) and, if it
 /// doesn't come up, the supervisor goes back by itself. A release whose automatic update failed
 /// in this run is not retried in it.
 fn check_updates(shared: Arc<Shared>) {
@@ -684,12 +685,12 @@ fn check_updates(shared: Arc<Shared>) {
                             "INFO",
                             &format!(
                                 "updates.auto_download is on: downloading Horizon {tag} ({}) and \
-                                 restarting the game on it (the world is backed up first)",
+                                 restarting the game on it as soon as no-one is online (the world is backed up first)",
                                 release.asset
                             ),
                         );
                         let before = shared.update.lock().unwrap().finished;
-                        match shared.start_update(None, api::UPDATE_TIMEOUT) {
+                        match shared.start_auto_update(api::UPDATE_TIMEOUT) {
                             Ok(()) => {
                                 // Until this update settles: a failed one is not retried in this run.
                                 while shared.update.lock().unwrap().finished == before

@@ -352,6 +352,9 @@ pub struct Updates {
     pub finished: u64,
     /// The release to restart the game on, and how long it has to come up.
     pub pending: Option<(String, Duration)>,
+    /// A downloaded automatic update held until no players are online (taken by a manual update
+    /// that asks for it now, which then owns the update).
+    pub auto_waiting: Option<String>,
 }
 
 /// What the supervisor and the API threads share.
@@ -431,6 +434,7 @@ impl Shared {
         {
             let mut update = self.update.lock().unwrap();
             update.busy = None;
+            update.auto_waiting = None;
             update.ok = ok;
             update.finished += 1;
             if ok {
@@ -455,14 +459,35 @@ impl Shared {
         tag: Option<String>,
         timeout: Duration,
     ) -> Result<(), String> {
+        self.start_update_inner(tag, timeout, false)
+    }
+
+    /// The supervisor's automatic download: like `start_update` with no tag, except the restart
+    /// waits until no players are online. A manual update may still preempt the wait.
+    pub(crate) fn start_auto_update(self: &Arc<Self>, timeout: Duration) -> Result<(), String> {
+        self.start_update_inner(None, timeout, true)
+    }
+
+    fn start_update_inner(
+        self: &Arc<Self>,
+        tag: Option<String>,
+        timeout: Duration,
+        when_empty: bool,
+    ) -> Result<(), String> {
         let install = self.install.clone().ok_or(
             "this horizon-server wasn't installed by install.sh or install.ps1: no updates",
         )?;
         {
             let mut update = self.update.lock().unwrap();
-            if let Some(busy) = &update.busy {
+            // An automatic update held for an empty server may be preempted by asking for an
+            // update now: its thread sees auto_waiting taken and leaves the rest to this one.
+            let preempting = update.auto_waiting.is_some();
+            if let Some(busy) = &update.busy
+                && !preempting
+            {
                 return Err(format!("an update is under way: {busy}"));
             }
+            update.auto_waiting = None;
             update.busy = Some("Looking for the newest release".into());
         }
         if let Some(tag) = tag {
@@ -502,7 +527,13 @@ impl Shared {
                     unpacked.map(|_| Some(release.tag))
                 })();
                 match fetched {
-                    Ok(Some(tag)) => shared.switch_to(tag, timeout),
+                    Ok(Some(tag)) => {
+                        if when_empty {
+                            shared.restart_when_empty(tag, timeout);
+                        } else {
+                            shared.switch_to(tag, timeout);
+                        }
+                    }
                     Ok(None) => shared.finish_update(true, "Already on the newest release".into()),
                     Err(e) => shared.finish_update(false, format!("Not updated: {e}")),
                 }
@@ -510,6 +541,56 @@ impl Shared {
             .map_err(|e| e.to_string())?;
         Ok(())
     }
+    /// Holds a downloaded automatic update until the game is empty, then asks for the restart on
+    /// it. Returns without touching the update state if a manual update preempted the wait (that
+    /// update owns it now); ends the update if the server is stopping.
+    fn restart_when_empty(&self, tag: String, timeout: Duration) {
+        {
+            let mut update = self.update.lock().unwrap();
+            update.busy = Some(format!(
+                "Downloaded {tag}; waiting until no players are online"
+            ));
+            update.auto_waiting = Some(tag.clone());
+        }
+        match online_players(&self.dir) {
+            Some(0) | None => crate::supervisor::note(
+                self,
+                "INFO",
+                &format!(
+                    "Horizon {tag} is downloaded and will restart the game as soon as no-one is online"
+                ),
+            ),
+            Some(n) => crate::supervisor::note(
+                self,
+                "INFO",
+                &format!(
+                    "{n} player(s) online: Horizon {tag} is downloaded and will restart the game \
+                     as soon as no-one is online"
+                ),
+            ),
+        }
+        loop {
+            if self.update.lock().unwrap().auto_waiting.as_deref() != Some(tag.as_str()) {
+                return;
+            }
+            if self.shutdown.load(Ordering::SeqCst) || self.stop.load(Ordering::SeqCst) {
+                self.finish_update(
+                    false,
+                    format!(
+                        "Not updated: the server is stopping, so downloaded Horizon {tag} was not installed"
+                    ),
+                );
+                return;
+            }
+            if server_empty(self.phase(), online_players(&self.dir)) {
+                break;
+            }
+            std::thread::sleep(Duration::from_secs(5));
+        }
+        self.update.lock().unwrap().auto_waiting = None;
+        self.switch_to(tag, timeout);
+    }
+
     /// Keeps one sample for the graphs.
     pub fn record(&self, sample: Value) {
         let mut metrics = self.metrics.lock().unwrap();
@@ -574,6 +655,29 @@ impl Shared {
         }
         result
     }
+}
+
+/// Whether a downloaded automatic update may restart the game now: nobody is online and the game
+/// is in a start cycle. Stopped and Stopping never are: starting or stopping the game unasked is
+/// not the update's to do. While Running, only a server-status that answers with no players
+/// counts (knowing nobody is online beats assuming it); Starting and Restarting have no players
+/// in yet.
+fn server_empty(phase: Phase, players: Option<usize>) -> bool {
+    match phase {
+        Phase::Starting | Phase::Restarting => true,
+        Phase::Running => players == Some(0),
+        Phase::Stopped | Phase::Stopping => false,
+    }
+}
+
+/// How many players the game says are online (server-status), or None if it didn't answer.
+fn online_players(dir: &Path) -> Option<usize> {
+    engine::Control::connect(dir)
+        .ok()?
+        .ask("server-status")
+        .ok()?["players"]
+        .as_array()
+        .map(Vec::len)
 }
 
 /// A JSON error is a reply, but it does not mean the requested save command ran.
@@ -1454,6 +1558,17 @@ mod tests {
                 vec![(LOG_LINES + 8).to_string(), (LOG_LINES + 9).to_string()]
             )
         );
+    }
+
+    #[test]
+    fn an_automatic_restart_waits_for_an_empty_server() {
+        assert!(server_empty(Phase::Running, Some(0)));
+        assert!(!server_empty(Phase::Running, Some(2)));
+        assert!(!server_empty(Phase::Running, None));
+        assert!(server_empty(Phase::Starting, None));
+        assert!(server_empty(Phase::Restarting, None));
+        assert!(!server_empty(Phase::Stopped, Some(0)));
+        assert!(!server_empty(Phase::Stopping, Some(0)));
     }
 
     #[test]

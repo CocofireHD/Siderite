@@ -204,7 +204,7 @@ keep = 12                    # automatic backups kept; backups made by hand are 
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
-auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so
+auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it once no-one is online, going back if it doesn't start; false: only say so
 
 [panel]
 bind = "127.0.0.1:8130"      # this computer only, or a tailnet address (100.x); "" turns it off
@@ -514,8 +514,9 @@ minutes. It keeps the crash report and gives up after 5 crashes in 10 minutes, a
 **Updates** (a server installed with the install script). The server checks for a newer release at startup
 and every 6 hours after, and says so in its log, in `status` and in the panel. With `updates.auto_download = true`
 in `server.toml` (the default), it installs a newer release by itself exactly as `horizon-server update` does
-below — downloaded and checked against its signed SHA-256, the world backed up, the game restarted on it and,
-if the new game doesn't come up, back to the release it was on. Set it to `false`
+below — downloaded and checked against its signed SHA-256, the world backed up, the game restarted on it as
+soon as no-one is online (a manual update restarts at once) and, if the new game doesn't come up, back to
+the release it was on. Set it to `false`
 (`horizon-server config set updates.auto_download=false`, taken at once) to only be told, and
 `HORIZON_NO_UPDATE_CHECK=1` in the server's environment turns the check — and any automatic download — off.
 `horizon-server update --check` (add `--json` for machine output) asks once. `horizon-server update`:

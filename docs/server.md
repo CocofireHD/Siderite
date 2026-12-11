@@ -590,7 +590,7 @@ keep = 12                    # automatic backups kept (backups made by hand are 
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
-auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so
+auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it once no-one is online, going back if it doesn't start; false: only say so
 ```
 
 This is the file `init` writes today, and it also writes `[panel]` (`bind = "127.0.0.1:8130"` and
@@ -751,8 +751,8 @@ runtime or new dependency. Server-sent events can replace the polling later if a
   and then every 6 hours, and says so in its log, in `status` and in the panel (`HORIZON_NO_UPDATE_CHECK=1`
   turns the check off). While `updates.auto_download` is on — the default, and changeable live with
   `horizon-server config set updates.auto_download=false` — it installs that release by itself, exactly as
-  `update` below: download and check it, back up the world, switch and restart on it, going back by itself
-  if the new game doesn't come up. A release whose automatic install failed is not retried until the server
+  `update` below: download and check it, back up the world, then switch and restart on it as soon as no-one
+  is online (a manual `update` still restarts at once), going back by itself if the new game doesn't come up. A release whose automatic install failed is not retried until the server
   starts again. With it off, only the telling happens, and installing stays the owner's choice. `update --check`
   asks GitHub once.
   `update`:

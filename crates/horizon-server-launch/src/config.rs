@@ -69,7 +69,7 @@ keep = 12                    # automatic backups kept (backups made by hand are 
 
 [updates]
 keep = 1                     # other releases kept by updates, besides the one in use and the one rollback goes to
-auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so
+auto_download = true         # true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it once no-one is online, going back if it doesn't start; false: only say so
 
 [panel]
 bind = "127.0.0.1:8130"      # the web panel: this computer only, or a tailnet address (100.x); "" turns it off

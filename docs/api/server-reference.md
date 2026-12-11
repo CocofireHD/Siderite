@@ -139,7 +139,7 @@ Any other server.properties key, spelled as vanilla spells it, for example: spaw
 | Key | Default | In `server.properties` | What it does |
 | --- | --- | --- | --- |
 | `keep` | `1` |  | other releases kept by updates, besides the one in use and the one rollback goes to |
-| `auto_download` | `true` |  | true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it, going back if it doesn't start; false: only say so |
+| `auto_download` | `true` |  | true: a newer release found at startup (and every 6 hours) is downloaded, the world backed up and the game restarted on it once no-one is online, going back if it doesn't start; false: only say so |
 
 ### `[panel]`
 
