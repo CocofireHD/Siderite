@@ -33,8 +33,14 @@ or `security`). Then release the claim yourself and stop:
    where vanilla is the spec; use horizon_core::jmath / horizon_core::random in vanilla draw order.
 4. Tests: one test per changed behaviour, observable behaviour only, per AGENTS.md "Tests".
    Never weaken or delete a parity harness.
-5. Run `cargo check -p <touched crate>` while working, then `python3 tools/pr_ready.py` at the end
-   and keep its printed block for the pull request body. Note: this runner has no prepared
+5. Verify cheaply, only what you touched. Derive the touched crates from
+   `git diff --name-only origin/main...HEAD`, run `cargo check -p <crate>` for those crates
+   while working, and at the end the crate tests for crates whose tests you changed
+   (`cargo test -p <crate> --lib --tests`). For changed Python, `py_compile` it and run its
+   specific test file if one exists. Do NOT run `python3 tools/pr_ready.py` in this runner:
+   it clippy- and test-builds the whole workspace (including the mod crates) plus the full
+   Python suite, duplicating the CI `server` build that must pass before merge anyway.
+   Note: this runner has no prepared
    `.local/` data, so parity harnesses and game runs usually cannot run here. Say exactly what
    you ran and what you could not run; do not claim a harness passed when it did not run.
 6. Never commit `.local/`, game jars, assets, decompiled sources, secrets, or generated files
@@ -51,7 +57,7 @@ or `security`). Then release the claim yourself and stop:
   it will never merge your draft.
 - Fill every applicable section of .github/pull_request_template.md: what/why with `Fixes #<number>`,
   exactly one Kind ticked (and the same kind starting the title), Layer, Vanilla reference,
-  the `pr_ready.py` block under Self-check, and Proof (honest CI evidence; if the change needs a
+  under Self-check the exact targeted commands from step 5 and their results, and Proof (honest CI evidence; if the change needs a
   human-visible proof you cannot produce headlessly, say so — expect a `needs-proof` label).
 - The last line of the pull request body must be exactly one sentence in AGENTS.md form:
   `🤖 Agent: Muse Ember 1.1 Free via OpenCode Go (GitHub Actions): <what you did>.`
