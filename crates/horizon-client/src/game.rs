@@ -3163,9 +3163,59 @@ impl Game<'_> {
             [0.0; 3],
         );
     }
+    /// The chunks of this level's player-owned ender pearls whose owner is
+    /// online: their `TicketType.ENDER_PEARL` tickets
+    /// (`ThrownEnderpearl.tick` -> `ServerPlayer.registerAndUpdateEnderPearlTicket`).
+    /// A client places none: its pearls are another server's to tick. The
+    /// owner is resolved as vanilla resolves it by UUID
+    /// (`findOwnerIncludingDeadPlayer`), or by the guest connection a live
+    /// pearl was shot from, or, for the host's own pearl, by the host player
+    /// being in the game.
+    fn ender_pearl_ticket_chunks(&self) -> Vec<(i32, i32)> {
+        self.ender_pearl_chunks_in(self.creatures.projectiles.iter())
+    }
+    fn ender_pearl_chunks_in<'a>(
+        &self,
+        projectiles: impl Iterator<Item = &'a horizon_client::projectiles::Projectile>,
+    ) -> Vec<(i32, i32)> {
+        if !self.is_logical_server() && self.lan.is_none() {
+            return Vec::new();
+        }
+        let pearls: Vec<&horizon_client::projectiles::Projectile> = projectiles
+            .filter(|p| {
+                matches!(
+                    p.kind,
+                    horizon_client::projectiles::ProjectileKind::EnderPearl
+                ) && p.owner == Some(horizon_client::mobs::Who::Player)
+            })
+            .collect();
+        if pearls.is_empty() {
+            return Vec::new();
+        }
+        let host = self.player.is_some();
+        let guests: Vec<(u32, [i32; 4])> = self.lan.as_ref().map_or_else(Vec::new, |h| {
+            h.hub
+                .guests
+                .iter()
+                .map(|g| (g.conn, horizon_client::lan::playerdata::uuid_ints(g.uuid)))
+                .collect()
+        });
+        horizon_client::ticket_levels::ender_pearl_ticket_chunks(pearls.into_iter(), |p| {
+            if let Some(uuid) = p.owner_uuid
+                && guests.iter().any(|&(_, u)| u == uuid)
+            {
+                return true;
+            }
+            match p.guest {
+                Some(conn) => guests.iter().any(|&(c, _)| c == conn),
+                None => host,
+            }
+        })
+    }
     /// `DistanceManager`'s tickets of the level in place, from every player in
     /// it (the local player, LAN guests, a server's players; a spectator the
-    /// rule skips holds none), its forced chunks and its portal tickets. A game
+    /// rule skips holds none), its forced chunks, its portal tickets and the
+    /// chunks of its players' thrown ender pearls. A game
     /// with neither a server nor a player (the headless fixtures) ticks
     /// everywhere.
     fn update_chunk_tickets(&mut self) {
@@ -3207,6 +3257,10 @@ impl Game<'_> {
                     .map(|(chunk, _)| chunk)
                     .collect(),
                 forced: self.streaming.forced.iter().copied().collect(),
+                // ThrownEnderpearl.tick: every live pearl whose owner is a
+                // player online holds its chunk (a stasis pearl in a bubble
+                // column keeps ticking with nobody near it).
+                ender_pearls: self.ender_pearl_ticket_chunks(),
                 // Filled from the `PORTAL` tickets by `update`.
                 portal: Vec::new(),
                 // EnderDragonFight.tick: while a player watches the fight, the arena holds a
