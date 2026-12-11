@@ -20,6 +20,31 @@ walked, explored and idled. The MSPT average includes the first seconds of chunk
 the p99 spike sits; steady-state p99 was 5-10 ms. These are indicative numbers from one machine,
 not a lab result - reproduce them with the commands below.
 
+### 2026-12-10: the same run under `HORIZON_PARALLEL_TICK=1`
+
+Same machine, world and settings as the 10-bot run above (`--profile`, 90 s window): MSPT average
+**12.7 ms against 11.2 serial**, worst-second P99 46 ms against 23. The knob only turns on the tick's
+smaller parallel phases - the natural-spawning lanes sit behind the `upstream-parallel-mobs` build
+feature, which the released engine does not build with, so `sn_attempts` stayed on the tick thread
+(1.8 ms). What the knob did engage cost more than it saved at ten players. `parallel_tick = false`
+stays the right default at this load; measuring the feature-gated lanes needs a separate build.
+
+### 2026-12-10: the End gateway pass skipped while no gateway is resident
+
+`find_end_gateway_portals` swept every item's, mob's, boat's and cart's blocks each tick even in a
+world with no End gateway in it. A per-level palette memo (the same `PortalSections` the nether
+portal scan keeps) now skips the pass while no resident chunk's palette holds an `end_gateway`, and
+re-reads a chunk the moment its blocks change. Two back-to-back 10-bot runs, one binary each
+(`horizon-perf diff`):
+
+| Span | before | after | verdict |
+| --- | --- | --- | --- |
+| `end_gateways` | 0.314 ms/tick | 0.052 ms/tick | **faster, CI [-0.282, -0.247]** |
+| MSPT average | 13.1 ms | 12.9 ms | within noise (the 0.27 ms saving is under the run-to-run noise) |
+
+The remaining 0.05 ms is the travellers' arrival pass, which still runs by design. A gateway placed
+by a player still works the tick it is placed in (`end_gateway_outside_tests` covers it, daily tier).
+
 ## What the Horizon project measured
 
 The upstream project publishes its own benchmarks and comparisons against vanilla, Paper and

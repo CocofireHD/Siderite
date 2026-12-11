@@ -140,6 +140,11 @@ pub(super) struct Portals {
     dirty: bool,
     /// Per-chunk portal palette masks, kept across ticks (portal_sections).
     pub(super) sections: horizon_client::portal_sections::PortalSections,
+    /// Per-chunk End-gateway palette masks, kept across ticks: while no resident
+    /// chunk's palette holds an `end_gateway`, `find_end_gateway_portals` skips
+    /// its per-entity sweep (a chunk whose blocks change is re-read, and a
+    /// departing chunk drops out).
+    pub(super) gateway_sections: horizon_client::portal_sections::PortalSections,
     /// The attributes a respawn hands from the old player to the new one.
     pub(super) respawn_attributes: respawn_attributes::RespawnAttributes,
 }

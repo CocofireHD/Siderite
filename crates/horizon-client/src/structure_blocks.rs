@@ -590,9 +590,23 @@ mod tests {
                 ("pattern", Tag::String("minecraft:triangle_bottom".into())),
             ]),
         ]);
+        // A pillager outpost's banner also stores its ominous name and rarity.
         let nbt = Tag::compound([
             ("id", Tag::String("minecraft:banner".into())),
             ("patterns", patterns),
+            (
+                "components",
+                Tag::compound([
+                    (
+                        "minecraft:item_name",
+                        Tag::compound([(
+                            "translate",
+                            Tag::String("block.minecraft.ominous_banner".into()),
+                        )]),
+                    ),
+                    ("minecraft:rarity", Tag::String("uncommon".into())),
+                ]),
+            ),
         ]);
         let Tag::Compound(nbt) = nbt else {
             unreachable!()
@@ -612,6 +626,18 @@ mod tests {
             Some("minecraft:triangle_bottom")
         );
         assert_eq!(&*banner.layers[0].color, "black");
+        // The template's saved components ride along, as they do in a chunk.
+        assert_eq!(
+            banner.components.get(&"minecraft:item_name".into()),
+            Some(&Tag::compound([(
+                "translate",
+                Tag::String("block.minecraft.ominous_banner".into())
+            )]))
+        );
+        assert_eq!(
+            banner.components.get(&"minecraft:rarity".into()),
+            Some(&Tag::String("uncommon".into()))
+        );
         // A banner the template saved without patterns stays bare.
         let Some(BlockEntity::Banner(bare)) =
             generated_block_entity("minecraft:white_banner", &Compound::new())

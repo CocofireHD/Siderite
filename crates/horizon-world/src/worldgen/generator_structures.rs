@@ -32,6 +32,16 @@ impl StructureState {
     pub(super) fn start_census(&self) -> (usize, usize) {
         self.starts.census()
     }
+    /// Drop every cached start while nothing generates: a server nobody is on
+    /// kept the starts of every chunk it had generated (14,000 entries on an
+    /// explored world, tens of megabytes), where only a chunk being worked on
+    /// or a player's surroundings need them. A start needed again is read from
+    /// its chunk's save on the loading worker (`prepare_loaded`) or built by
+    /// the worker that asks first, and comes out the same: the cache only
+    /// spares building it again.
+    pub(super) fn release_starts(&self) {
+        self.starts.clear();
+    }
 }
 pub(super) struct StructureState {
     pub(super) registry: StructureRegistry,

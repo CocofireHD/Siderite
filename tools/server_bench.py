@@ -116,8 +116,16 @@ def cpu_seconds(text):
 
 
 def tree_usage(root):
-    """RSS (bytes) and CPU seconds of a process and all its descendants."""
-    out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True, text=True).stdout
+    """RSS (bytes) and CPU seconds of a process and all its descendants.
+
+    Windows without a Unix `ps` on the PATH (Git's `usr/bin`) cannot read them: the columns read
+    0 rather than fail the run, which would throw away the whole measurement and its capture.
+    """
+    try:
+        out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True,
+                             text=True).stdout
+    except OSError:
+        return 0, 0.0
     rows = {}
     for line in out.splitlines():
         parts = line.split()

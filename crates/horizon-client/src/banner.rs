@@ -322,6 +322,24 @@ pub fn tooltip_layers(stack: &ItemStack) -> &[BannerLayer] {
         layers(stack)
     }
 }
+/// Whether the stack carries the raid captain banner's eight layers in
+/// `Raid.getBannerComponentPatch`'s order, even when its name components are
+/// gone: a banner broken before stored block entity components were kept, or
+/// one whose components an old save dropped. In normal play only an ominous
+/// banner has more than the loom's six layers.
+pub fn has_ominous_layers(stack: &ItemStack) -> bool {
+    let layers = layers(stack);
+    layers.len() == crate::item_data::OMINOUS_LAYERS.len()
+        && layers
+            .iter()
+            .zip(crate::item_data::OMINOUS_LAYERS)
+            .all(|(layer, (pattern, color))| {
+                let Some(id) = layer.pattern.id() else {
+                    return false;
+                };
+                id.strip_prefix("minecraft:").unwrap_or(id) == pattern && &*layer.color == color
+            })
+}
 /// `LoomMenu.setupResultSlot`: one banner with the pattern added in the dye colour.
 pub fn loom_result(banner: &ItemStack, dye: &str, pattern: &str) -> ItemStack {
     let mut result = ItemStack {
@@ -478,6 +496,17 @@ mod tests {
         banner.data_mut().ominous_banner = false;
         assert_eq!(tooltip_layers(&banner), layers(&banner));
         assert!(!tooltip_layers(&banner).is_empty());
+    }
+
+    #[test]
+    fn the_ominous_layers_are_recognised_without_the_name() {
+        let mut banner = crate::mobs::raider::ominous_banner();
+        assert!(has_ominous_layers(&banner));
+        banner.data_mut().banner_patterns.pop();
+        assert!(!has_ominous_layers(&banner));
+        let mut banner = crate::mobs::raider::ominous_banner();
+        banner.data_mut().banner_patterns[0] = BannerLayer::new("minecraft:rhombus", "red");
+        assert!(!has_ominous_layers(&banner));
     }
 
     #[test]

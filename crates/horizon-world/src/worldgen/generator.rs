@@ -2345,6 +2345,12 @@ where
         self.biome_cache.clear();
         self.lattice_cache.clear();
         self.carver_cache.clear();
+        // The structure starts of every chunk generated, on a server nobody
+        // is on: the same "spares computing it again" cache, released the same
+        // way (see `StructureState::release_starts`).
+        if let Some(structures) = self.structures.as_ref() {
+            structures.release_starts();
+        }
     }
     fn cache_census(&self) -> CacheCensus {
         let (biome_chunks, biome_bytes) = self.biome_cache.census();

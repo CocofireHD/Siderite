@@ -2023,19 +2023,25 @@ fn components_tag_inner(
             ));
         }
         if d.ominous_banner {
-            let layer = |pattern: &str, color: &str| {
-                Tag::compound([
-                    (
-                        "pattern",
-                        Tag::String(format!("minecraft:{pattern}").as_str().into()),
-                    ),
-                    ("color", Tag::String(color.into())),
-                ])
-            };
-            entries.push((
-                "minecraft:banner_patterns",
-                Tag::List(OMINOUS_LAYERS.iter().map(|(p, c)| layer(p, c)).collect()),
-            ));
+            // The flag stands for the captain's patch, but a banner washed in
+            // a cauldron keeps fewer layers: save the ones it has (the layers
+            // are written above when there are any), and only a flag-only
+            // stack gets the canonical set.
+            if d.banner_patterns.is_empty() {
+                let layer = |pattern: &str, color: &str| {
+                    Tag::compound([
+                        (
+                            "pattern",
+                            Tag::String(format!("minecraft:{pattern}").as_str().into()),
+                        ),
+                        ("color", Tag::String(color.into())),
+                    ])
+                };
+                entries.push((
+                    "minecraft:banner_patterns",
+                    Tag::List(OMINOUS_LAYERS.iter().map(|(p, c)| layer(p, c)).collect()),
+                ));
+            }
             if d.other("minecraft:tooltip_display").is_none() {
                 entries.push(("minecraft:tooltip_display", ominous_tooltip_display()));
             }
@@ -2300,6 +2306,9 @@ fn decode_component_patch(
                 .collect(),
             _ => Vec::new(),
         },
+        // The raid captain's patch is all four components: an outpost banner
+        // has the name and rarity but no hidden pattern tooltip, and keeps
+        // them in `other` so its layers still show.
         ominous_banner: seen
             .item_name
             .and_then(|n| n.get("translate"))
@@ -2308,7 +2317,8 @@ fn decode_component_patch(
             == Some("block.minecraft.ominous_banner")
             && matches!(
                 seen.banner_patterns,
-                Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len()),
+                Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len())
+            && c.get("minecraft:tooltip_display") == Some(&ominous_tooltip_display()),
         ominous_amplifier: seen
             .amplifier
             .and_then(crate::properties::component_int)
@@ -4192,6 +4202,59 @@ mod tests {
         let (_, back) = decode_components(encode_components(&bottle).as_ref());
         assert_eq!(back.unwrap().ominous_amplifier, Some(3));
     }
+
+    /// A pillager outpost's banner has the ominous name and rarity, but not
+    /// the hidden pattern tooltip of the captain's: its layers still show, and
+    /// the components stay in `other` so they save and reach clients unchanged.
+    #[test]
+    fn an_outpost_banner_is_named_without_hiding_its_layers() {
+        let components = patch(
+            r#"{"minecraft:banner_patterns":[
+                 {pattern:"minecraft:rhombus",color:"cyan"},
+                 {pattern:"minecraft:stripe_bottom",color:"light_gray"},
+                 {pattern:"minecraft:stripe_center",color:"gray"},
+                 {pattern:"minecraft:border",color:"light_gray"},
+                 {pattern:"minecraft:stripe_middle",color:"black"},
+                 {pattern:"minecraft:half_horizontal",color:"light_gray"},
+                 {pattern:"minecraft:circle",color:"light_gray"},
+                 {pattern:"minecraft:border",color:"black"}],
+               "minecraft:item_name":{translate:"block.minecraft.ominous_banner"},
+               "minecraft:rarity":"uncommon"}"#,
+        );
+        let mut stack = ItemStack::new("minecraft:white_banner", 1);
+        (stack.damage, stack.extra) = decode_components(Some(&Tag::Compound(components.clone())));
+        let data = stack.data().unwrap();
+        assert!(
+            !data.ominous_banner,
+            "the captain's patch also hides the layers"
+        );
+        assert_eq!(data.other("minecraft:tooltip_display"), None);
+        assert_eq!(
+            data.other("minecraft:item_name"),
+            components.get(&"minecraft:item_name".into())
+        );
+        assert_eq!(data.banner_patterns.len(), OMINOUS_LAYERS.len());
+        assert_eq!(encode_components(&stack), Some(Tag::Compound(components)));
+    }
+
+    /// Washing a captain's banner takes its top layer; saving keeps the
+    /// layers it has instead of writing the canonical set back.
+    #[test]
+    fn a_washed_ominous_banner_saves_the_layers_it_has() {
+        let mut banner = ItemStack::new("minecraft:white_banner", 1);
+        let data = banner.data_mut();
+        data.ominous_banner = true;
+        data.banner_patterns = OMINOUS_LAYERS[..7]
+            .iter()
+            .map(|(pattern, color)| BannerLayer::new(&format!("minecraft:{pattern}"), color))
+            .collect();
+        let expected = data.banner_patterns.clone();
+        let tag = encode_components(&banner).unwrap();
+        assert_eq!(
+            crate::banner_layer::layers_from_nbt(tag.get("minecraft:banner_patterns")),
+            expected
+        );
+    }
     #[test]
     fn plain_stacks_have_no_components() {
         let stack = ItemStack::new("minecraft:stone", 64);
@@ -4423,7 +4486,8 @@ mod tests {
                 == Some("block.minecraft.ominous_banner")
                 && matches!(
                     c.get("minecraft:banner_patterns"),
-                    Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len()),
+                    Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len())
+                && c.get("minecraft:tooltip_display") == Some(&ominous_tooltip_display()),
             ominous_amplifier: c
                 .get("minecraft:ominous_bottle_amplifier")
                 .and_then(int)
