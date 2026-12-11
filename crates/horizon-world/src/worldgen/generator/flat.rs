@@ -61,7 +61,9 @@ impl OverworldGenerator {
                 data, seed, flat, structures, level_type,
             )?),
             noise_clamped: None,
-        })
+            chunk_shaper: None,
+        }
+        .with_chunk_shaper("minecraft:overworld", seed))
     }
     /// The settings of a level stem's `minecraft:flat` generator, read as
     /// `FlatLevelGeneratorSettings.CODEC` reads them: `layers` is required, each layer a
