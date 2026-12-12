@@ -5,6 +5,7 @@
 //! `saves/`, the answer is a code and nothing is touched.
 use super::*;
 use horizon_client::title::{Mode, world_request_entry};
+use horizon_mod_package::mod_list;
 use mod_api::NativeWorldResult;
 use std::path::Path;
 
@@ -82,27 +83,23 @@ fn granted_name(
     (caller == Some(id) && declares && !disabled).then(|| name.to_owned())
 }
 
-/// The manifest name of `caller` when the package the game loaded for it, among `loaded` (the native packages
-/// `Runtime::load` checked against the compiled mods at startup), turns on the permission `grants` reads and
-/// `disabled` does not say the player turned it off; else None (also for an unidentified caller). Nothing on disk
-/// is read: another file with the same id, or a package that is not running, never grants.
-pub(in crate::game) fn grant_from<'a>(
-    caller: Option<&str>,
-    loaded: impl IntoIterator<Item = &'a horizon_mod_package::Manifest>,
-    disabled: impl Fn(&str) -> bool,
-    grants: impl Fn(&horizon_mod_package::manifest::Native) -> bool,
-) -> Option<String> {
-    let caller = caller?;
-    loaded.into_iter().find_map(|manifest| {
-        let declares = manifest.native.as_ref().is_some_and(&grants);
-        granted_name(
-            Some(caller),
-            &manifest.id,
-            &manifest.name,
-            declares,
-            disabled(&manifest.id),
-        )
-    })
+/// The manifests of the flat native packages beside `executable` (`horizon-native-mods/<id>/`), as the launcher
+/// builds them. A package that does not read is skipped: another mod's broken package must not refuse this one.
+fn adjacent_manifests(executable: &Path) -> Vec<horizon_mod_package::Manifest> {
+    std::fs::read_dir(executable.with_file_name(mod_list::NATIVE_DIR))
+        .into_iter()
+        .flatten()
+        .flatten()
+        .filter_map(|entry| {
+            match horizon_mod_package::packages::read_native(&entry.path()) {
+                Ok(package) => Some(package.manifest),
+                Err(why) => {
+                    log::warn!("native package {}: not read: {why}", entry.path().display());
+                    None
+                }
+            }
+        })
+        .collect()
 }
 
 impl Game<'_> {
@@ -123,9 +120,10 @@ impl Game<'_> {
         self.native_grant(|native| native.world_control)
     }
 
-    /// The manifest name of the calling mod when the native package the game loaded for it turns on the permission
-    /// `grants` reads, else None (also for an unidentified caller, whatever other packages declare). See
-    /// [`grant_from`].
+    /// The manifest name of the calling mod when its own manifest turns on the permission `grants` reads, else None
+    /// (also for an unidentified caller, whatever the other bundles declare). Only manifests are read (never code or
+    /// resources), and only until the caller's is found: the `.hmod` bundles in the game folder, then the flat
+    /// packages the launcher builds beside the executable (`horizon-native-mods/<id>/`).
     pub(in crate::game) fn native_grant(
         &self,
         grants: impl Fn(&horizon_mod_package::manifest::Native) -> bool,
@@ -183,7 +181,6 @@ impl Game<'_> {
 mod tests {
     use super::*;
     use horizon_core::nbt::Tag;
-    use horizon_mod_package::mod_list;
     use std::path::PathBuf;
 
     /// A scratch `saves/` holding one world `w` (a level.dat that reads) and an empty folder `empty`, removed on
