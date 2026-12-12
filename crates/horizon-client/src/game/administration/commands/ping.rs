@@ -28,14 +28,19 @@ impl Game<'_> {
                 continue;
             };
             let text = Text::colored(format!("{ping} ms"), ping_color(ping));
+            // Fallbacks beside every key: a client without Horizon's
+            // strings (vanilla, or a build whose en_us lags the code)
+            // reads English instead of the raw key.
             if targeted {
-                self.feedback_unbroadcast(Text::translate(
+                self.feedback_unbroadcast(Text::translate_with_fallback(
                     "horizon.command.ping.other",
+                    "%s's ping is %s",
                     &[Text::literal(name), text],
                 ));
             } else {
-                self.feedback_unbroadcast(Text::translate(
+                self.feedback_unbroadcast(Text::translate_with_fallback(
                     "horizon.command.ping.self",
+                    "Your ping is %s",
                     &[text],
                 ));
             }
