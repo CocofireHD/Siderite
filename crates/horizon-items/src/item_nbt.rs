@@ -476,6 +476,7 @@ mod tests {
     /// as one, in a shulker's container too.
     #[test]
     fn a_potion_named_item_id_saves_and_loads_as_a_potion() {
+        use crate::items::ItemStack;
         let saved_healing = Tag::compound([
             ("id", string("minecraft:healing")),
             ("count", Tag::Int(2)),
