@@ -206,6 +206,21 @@ where
     let fail = overridden || moved_wrongly;
     // Entity.move: verticalCollisionBelow, the player "stands on something".
     let stands = done.is_some_and(|done| movement.y < 0.0 && done.y != movement.y);
+    // A chunk the guest has not been sent yet is air on its client, whatever
+    // the server has loaded there: a block in it stops the server's resolve
+    // short of a move the client made through air, and refusing teleports
+    // the guest back at every chunk frontier it flies through at speed.
+    // (The prediction check excuses the same ticks.) A move the gate
+    // overrode is still refused below, gate or no sent chunk.
+    let unsent = !(new.min_position().x.floor() as i32 >> 4
+        ..=new.max_position().x.floor() as i32 >> 4)
+        .all(|cx| {
+            (new.min_position().z.floor() as i32 >> 4..=new.max_position().z.floor() as i32 >> 4)
+                .all(|cz| g.sent_chunks.contains(&(cx, cz)))
+        });
+    if unsent && !overridden {
+        return (false, false, stands);
+    }
     if fail {
         let unobstructed = no_world_collision(
             world,

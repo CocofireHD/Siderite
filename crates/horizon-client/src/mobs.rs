@@ -1627,6 +1627,11 @@ pub struct Mob {
     /// `LivingEntity.onClimbable` as of the last mob tick, for `isPushable`
     /// checks made outside the mob world (minecarts, boats).
     pub on_climbable: bool,
+    /// What `on_climbable` was worked out for: the mob's block cell, the
+    /// block in it, the block below and its fall-flying flag. The sentinel
+    /// (no real mob stands at `i32::MIN`) never matches, so a fresh spawn or
+    /// load always recomputes.
+    pub climbable_key: ([i32; 3], u32, u32, bool),
     pub fire_ticks: i32,
     pub ticks_frozen: i32,
     /// `Entity.isInPowderSnow` as of the last mob tick, for the skeleton's
@@ -2864,6 +2869,7 @@ impl Mob {
     #[inline]
     pub fn seen(&self, _player: Option<[i32; 4]>, items: &crate::items::Items) -> Seen {
         let (m, villager) = (self, self.species() == Species::Villager);
+        let bounds = m.bounds();
         Seen {
             kind: Arc::clone(&m.kind),
             in_water: self.fluids.in_water,
@@ -2872,8 +2878,8 @@ impl Mob {
             id: m.id,
             species: m.species(),
             position: m.position,
-            bounds: m.bounds(),
-            hitbox: m.hitbox(),
+            bounds,
+            hitbox: m.hitbox_of(bounds),
             eye_y: m.eye_y(),
             alive: m.alive(),
             removed: m.removed,
@@ -3804,6 +3810,7 @@ impl Mob {
             projectile_motion: None,
             climbing: false,
             on_climbable: false,
+            climbable_key: ([i32::MIN; 3], 0, 0, false),
             fire_ticks: 0,
             ticks_frozen: 0,
             in_powder_snow: false,
@@ -3889,7 +3896,10 @@ impl Mob {
     /// `LivingEntity.getHitbox`: a rider's box starts no lower than its seat
     /// (`vehicle.getPassengerRidingPosition(this).y`).
     pub fn hitbox(&self) -> Aabb {
-        let b = self.bounds();
+        self.hitbox_of(self.bounds())
+    }
+    /// `hitbox` of an already-worked-out `bounds` (the seen snapshot asks for both).
+    fn hitbox_of(&self, b: Aabb) -> Aabb {
         match self.extra.seat.filter(|s| self.extra.mount == Some(s.0)) {
             Some((_, offset, _)) => {
                 let (lo, hi) = (b.min_position(), b.max_position());

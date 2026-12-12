@@ -11,6 +11,7 @@ mod glide_landing_tests;
 mod glide_motion_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
+mod moved_too_quickly_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
 mod may_fly_float_tests;

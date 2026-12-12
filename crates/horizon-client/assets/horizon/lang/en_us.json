@@ -1322,6 +1322,8 @@
   "horizon.mods.warning.discouraged_missing": "Loading %s without %s is discouraged.%s",
   "horizon.mods.warning.override_discouraged": "Override applied: %s's manifest rule for %s warns instead of refusing.%s",
   "horizon.mods.warning.override_dropped": "Override applied: %s no longer enforces its manifest rule for %s.%s",
+  "horizon.command.ping.other": "%s's ping is %s",
+  "horizon.command.ping.self": "Your ping is %s",
   "horizon.command.tps.mspt": "MSPT: average %s, p50 %s, p95 %s, p99 %s",
   "horizon.command.tps.tps": "TPS from last 1m, 5m, 15m: %s, %s, %s",
   "horizon.tpsbar.off": "TPS bar off",

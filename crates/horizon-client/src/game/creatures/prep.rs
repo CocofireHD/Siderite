@@ -16,16 +16,19 @@ impl Game<'_> {
     /// each mob stands now; then each mob's entry of the snapshot others push it by goes in
     /// `snapshot`.
     pub(super) fn prepare_mobs(&mut self, player: Option<[i32; 4]>, snapshot: &mut Vec<Seen>) {
-        let climbing: Vec<bool> = {
+        let climbing: Vec<(bool, Option<([i32; 3], u32, u32, bool)>)> = {
             let w = self.mob_world_base(&[]);
             let rebuild = hookless(&w);
             par_map(&self.mobs, MIN_MOBS, |part, out| {
                 let w = rebuild();
-                out.extend(part.iter().map(|m| m.on_climbable(&w)));
+                out.extend(part.iter().map(|m| m.climbable_value(&w)));
             })
         };
-        for (m, climbing) in self.mobs.iter_mut().zip(climbing) {
+        for (m, (climbing, key)) in self.mobs.iter_mut().zip(climbing) {
             m.on_climbable = climbing;
+            if let Some(key) = key {
+                m.climbable_key = key;
+            }
         }
         let items = self.items();
         snapshot.extend(par_map(&self.mobs, MIN_MOBS, |part, out| {

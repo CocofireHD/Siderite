@@ -2653,10 +2653,6 @@ impl Mob {
             && !(super::equine::is_equine(self.species()) && super::equine::is_vehicle(self))
     }
 }
-/// LivingEntity.onClimbable for the pusher (Spider.onClimbable: climbing a wall).
-fn on_climbable(m: &Mob, w: &MobWorld) -> bool {
-    m.on_climbable(w)
-}
 /// `LivingEntity.aiStep`, with or without AI: a mob's motion below 0.003 on an
 /// axis stops.
 fn drop_tiny_motion(m: &mut Mob) {
@@ -2676,7 +2672,7 @@ pub(super) fn push_entities(
     level: &mut DamageLevel<'_>,
     events: &mut Vec<MobEvent>,
 ) {
-    m.on_climbable = on_climbable(m, w);
+    m.compute_on_climbable(w);
     if m.species() == Species::Bat {
         return;
     }

@@ -83,4 +83,51 @@ impl Mob {
         );
         climbable
     }
+
+    /// What `on_climbable` depends on: the block cell it stands in, that
+    /// block, the block below (the open-trapdoor-over-a-ladder case) and its
+    /// fall-flying flag (the glide-through case).
+    fn climbable_key(&self, w: &MobWorld) -> ([i32; 3], u32, u32, bool) {
+        let (x, y, z) = (
+            self.position.x.floor() as i32,
+            self.position.y.floor() as i32,
+            self.position.z.floor() as i32,
+        );
+        (
+            [x, y, z],
+            w.world.block(x, y, z).0,
+            w.world.block(x, y - 1, z).0,
+            self.extra.fall_flying,
+        )
+    }
+
+    /// `on_climbable` for a tick-start refresh: the cached value when the key
+    /// it was worked out for still matches (the mod hooks are pure functions
+    /// of their inputs, so the answer is the recomputed one), else the fresh
+    /// value with its key to store (`None` stores nothing). Climbers answer
+    /// from their climbing flag alone, which no key captures, so they always
+    /// compute (and that computation reads no blocks).
+    pub fn climbable_value(&self, w: &MobWorld) -> (bool, Option<([i32; 3], u32, u32, bool)>) {
+        if self.kind.flags.climber {
+            return (self.on_climbable(w), None);
+        }
+        let key = self.climbable_key(w);
+        if self.climbable_key == key {
+            (self.on_climbable, None)
+        } else {
+            (self.on_climbable(w), Some(key))
+        }
+    }
+
+    /// Refresh the cached `on_climbable` this mob's own push step reads: the
+    /// tick-start value stands while neither the mob nor the block it stands
+    /// in (or below it) changed since.
+    pub fn compute_on_climbable(&mut self, w: &MobWorld) -> bool {
+        let (value, key) = self.climbable_value(w);
+        self.on_climbable = value;
+        if let Some(key) = key {
+            self.climbable_key = key;
+        }
+        value
+    }
 }

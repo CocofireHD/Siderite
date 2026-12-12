@@ -60,6 +60,8 @@ fn a_wind_charged_guest_is_not_sent_back_for_moving_wrongly() {
         hub.guests.update(0, |g| {
             g.position = start;
             g.motion = Some(Box::new(body));
+            // The joined guest was sent the chunk its wall stands in.
+            g.sent_chunks.insert((0, 0));
         });
         let mut events = Vec::new();
         hub.position_change(
