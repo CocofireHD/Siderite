@@ -83,6 +83,11 @@ fn canonicalize_component(key: &str, value: &mut Tag, custom_data: fn(&mut Tag))
 }
 
 pub fn encode_item(stack: &crate::items::ItemStack) -> Vec<(&'static str, Tag)> {
+    // A potion registry name as the item id (#3) saves as the potion it
+    // names: `minecraft:healing` on disk is an item no registry holds, and
+    // the next login's inventory packet fails to decode it.
+    let repaired = stack.repaired_potion_stack();
+    let stack = repaired.as_ref().unwrap_or(stack);
     let mut entries = vec![
         ("id", string(&stack.item)),
         ("count", Tag::Int(stack.count as i32)),
@@ -99,6 +104,8 @@ pub fn item_to_nbt(stack: &crate::items::ItemStack) -> Tag {
 }
 /// ItemStack.CODEC saved against the actual loaded item prototype.
 pub fn item_to_nbt_with_items(stack: &crate::items::ItemStack, items: &crate::items::Items) -> Tag {
+    let repaired = stack.repaired_potion_stack();
+    let stack = repaired.as_ref().unwrap_or(stack);
     let mut entries = vec![
         ("id", string(&stack.item)),
         ("count", Tag::Int(stack.count as i32)),
@@ -142,7 +149,17 @@ fn decode_item<'a>(
         .or_else(|| number(tag.get("Count")))
         .filter(|count| (1..=99).contains(count))
         .unwrap_or(1) as u32;
-    let saved = tag.get("components");
+    // A saved potion-named item id (#3; no item registry holds it, and the
+    // client refuses the inventory packet built from it): load it as the
+    // potion it names, so the save heals on its next write.
+    let (id, repaired) = match crate::items::ItemStack::potion_item_id(&id) {
+        Some(potion) => ("minecraft:potion".to_owned(), Some(potion)),
+        None => (id, None),
+    };
+    let saved_owned = repaired.as_ref().map(|potion| {
+        crate::item_data::ensure_potion_contents(tag.get("components").cloned(), potion)
+    });
+    let saved = saved_owned.as_ref().or_else(|| tag.get("components"));
     let canonical = match (saved, prototype(&id)) {
         (Some(Tag::Compound(patch)), Some(prototype)) => {
             let mut patch = patch.clone();
@@ -450,6 +467,46 @@ mod tests {
                 Some(&patch)
             );
         }
+    }
+
+    /// Siderite #3: a stack saved with a potion's name as its item id
+    /// (`minecraft:healing`, no such item) disconnected its owner at the
+    /// next login, when the inventory packet carrying it failed to decode.
+    /// It loads as the potion it names, and a live stack of that shape saves
+    /// as one, in a shulker's container too.
+    #[test]
+    fn a_potion_named_item_id_saves_and_loads_as_a_potion() {
+        let saved_healing = Tag::compound([
+            ("id", string("minecraft:healing")),
+            ("count", Tag::Int(2)),
+        ]);
+        let healed = item_from_nbt(&saved_healing).unwrap();
+        assert_eq!(&*healed.item, "minecraft:potion");
+        assert_eq!(healed.count, 2);
+        assert_eq!(healed.potion(), Some("minecraft:healing"));
+        let resaved = item_to_nbt(&healed);
+        assert_eq!(resaved.get("id"), Some(&string("minecraft:potion")));
+        assert_eq!(
+            resaved
+                .get("components")
+                .and_then(|c| c.get("minecraft:potion_contents"))
+                .and_then(|c| c.get("potion")),
+            Some(&string("minecraft:healing"))
+        );
+
+        let live = ItemStack::new("minecraft:swiftness", 1);
+        let saved = item_to_nbt(&live);
+        assert_eq!(saved.get("id"), Some(&string("minecraft:potion")));
+        assert_eq!(item_from_nbt(&saved).unwrap().potion(), Some("minecraft:swiftness"));
+
+        let mut boxed = ItemStack::new("minecraft:shulker_box", 1);
+        boxed.data_mut().container = vec![(16, ItemStack::new("minecraft:healing", 2))];
+        let saved = item_to_nbt(&boxed);
+        let loaded = item_from_nbt(&saved).unwrap();
+        let (_, inner) = &loaded.container()[0];
+        assert_eq!(&*inner.item, "minecraft:potion");
+        assert_eq!(inner.potion(), Some("minecraft:healing"));
+        assert_eq!(inner.count, 2);
     }
 
     #[test]

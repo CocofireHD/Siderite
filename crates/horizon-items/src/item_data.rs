@@ -1006,6 +1006,27 @@ impl ItemStack {
         self.data_mut().potion = Some(Arc::from(potion));
         self
     }
+    /// The canonical potion id (`minecraft:healing`) a stack's item id names
+    /// when it is a potion registry name rather than an item: no vanilla item
+    /// carries a potion's id, so such a stack is a potion whose contents were
+    /// written where its item belongs. Saving or sending it as-is puts an id
+    /// no item registry holds on disk and on the wire, and a vanilla client
+    /// refuses the whole inventory packet at login (Siderite #3).
+    pub fn potion_item_id(item: &str) -> Option<String> {
+        horizon_client_core::potions::potion(item).map(|def| format!("minecraft:{}", def.id))
+    }
+    /// This stack as the potion its item id names, when it does (#3): the
+    /// item becomes `minecraft:potion` and the name its contents, unless the
+    /// stack already carries contents of its own.
+    pub fn repaired_potion_stack(&self) -> Option<ItemStack> {
+        let potion = Self::potion_item_id(&self.item)?;
+        let mut repaired = self.clone();
+        repaired.item = "minecraft:potion".into();
+        if repaired.potion().is_none() {
+            repaired = repaired.with_potion(&potion);
+        }
+        Some(repaired)
+    }
     /// `ItemStack.isSameItemSameComponents`.
     pub fn same_item_same_components(&self, other: &Self) -> bool {
         self.item == other.item && self.damage == other.damage && self.data() == other.data()
@@ -1353,8 +1374,35 @@ fn explosion_from(e: &Tag) -> crate::firework::FireworkExplosion {
             .unwrap_or(false),
     }
 }
+/// `components` with `minecraft:potion_contents` naming `potion`, unless the
+/// patch already carries contents (a string, or a compound with a `potion`).
+/// The repair a potion-named item id needs on the way out (#3).
+pub(crate) fn ensure_potion_contents(components: Option<Tag>, potion: &str) -> Tag {
+    let mut map = match components {
+        Some(Tag::Compound(map)) => map,
+        _ => Default::default(),
+    };
+    let key = JavaString::from("minecraft:potion_contents");
+    let named = match map.get(&key) {
+        Some(Tag::String(_)) => true,
+        Some(contents) => contents.get("potion").is_some(),
+        None => false,
+    };
+    if !named {
+        map.insert(
+            key,
+            Tag::compound([(
+                "potion",
+                Tag::String(horizon_world::datafix::dynamic::namespaced(potion).as_str().into()),
+            )]),
+        );
+    }
+    Tag::Compound(map)
+}
 /// An `ItemStackTemplate`: `{id, count?, components?}`.
 fn template_tag(stack: &ItemStack) -> Tag {
+    let repaired = stack.repaired_potion_stack();
+    let stack = repaired.as_ref().unwrap_or(stack);
     let mut entries = vec![("id", Tag::String((&*stack.item).into()))];
     if stack.count != 1 {
         entries.push(("count", Tag::Int(stack.count as i32)));
@@ -1377,7 +1425,13 @@ pub fn template_from(tag: &Tag) -> Option<ItemStack> {
     use horizon_world::datafix::dynamic::namespaced;
 
     match tag {
-        Tag::String(id) => Some(ItemStack::new(&namespaced(&id.to_string_lossy()), 1)),
+        Tag::String(id) => {
+            let id = namespaced(&id.to_string_lossy());
+            Some(match ItemStack::potion_item_id(&id) {
+                Some(potion) => ItemStack::new("minecraft:potion", 1).with_potion(&potion),
+                None => ItemStack::new(&id, 1),
+            })
+        }
         _ => {
             let id = namespaced(&tag.get("id").and_then(string)?);
             // `ItemStackTemplate.CODEC`: `count` is `ExtraCodecs.intRange(1, 99)`, so a
@@ -1386,7 +1440,16 @@ pub fn template_from(tag: &Tag) -> Option<ItemStack> {
             if !(1..=99).contains(&count) {
                 return None;
             }
-            let (damage, extra) = decode_components_for_item(&id, tag.get("components"));
+            // A potion registry name where the item belongs (#3): read it as
+            // the potion it names, with that potion as its contents.
+            let (id, components) = match ItemStack::potion_item_id(&id) {
+                Some(potion) => (
+                    "minecraft:potion".to_owned(),
+                    Some(ensure_potion_contents(tag.get("components").cloned(), &potion)),
+                ),
+                None => (id, tag.get("components").cloned()),
+            };
+            let (damage, extra) = decode_components_for_item(&id, components.as_ref());
             Some(ItemStack {
                 item: Arc::from(id.as_str()),
                 count: count as u32,

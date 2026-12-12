@@ -2155,6 +2155,10 @@ pub(super) fn network_stack(
     synced_id: &dyn Fn(&str, &str) -> Option<i32>,
     s: &ItemStack,
 ) -> Stack {
+    // A potion registry name as the item id (#3) has no item id to send (the
+    // lookup falls back to air's); send the potion it names instead.
+    let repaired = s.repaired_potion_stack();
+    let s = repaired.as_ref().unwrap_or(s);
     let enchantment_id = |name: &str| synced_id("minecraft:enchantment", name);
     let mut stack = Stack::new(item_id(&s.item), s.count as i32);
     if s.damage > 0 {
@@ -3350,6 +3354,34 @@ mod tests {
         let stack = stack_to_network(|_| 7, synced_id, &Some(potion)).unwrap();
         assert_eq!(
             stack.component(component::POTION_CONTENTS),
+            Some(&Component::Potion {
+                potion: Some(14),
+                color: None,
+                rest: Vec::new(),
+            })
+        );
+    }
+
+    /// Siderite #3: a stack whose item id is the potion's name has no item
+    /// id on the wire (its lookup falls back to air's); it goes as the
+    /// potion it names, contents included.
+    #[test]
+    fn a_potion_named_item_goes_as_that_potion() {
+        let synced_id = |registry: &str, name: &str| match (registry, name) {
+            ("minecraft:potion", "minecraft:healing") => Some(14),
+            _ => None,
+        };
+        let item_id = |name: &str| match name {
+            "minecraft:potion" => 7,
+            "minecraft:shulker_box" => 9,
+            _ => 0,
+        };
+        let named = ItemStack::new("minecraft:healing", 2);
+        let sent = stack_to_network(item_id, synced_id, &Some(named)).unwrap();
+        assert_eq!(sent.item, 7);
+        assert_eq!(sent.count, 2);
+        assert_eq!(
+            sent.component(component::POTION_CONTENTS),
             Some(&Component::Potion {
                 potion: Some(14),
                 color: None,
