@@ -1,5 +1,10 @@
 # Changelog
 
+## 0.1.2 - 2026-12-12
+
+- Linux aarch64 server archive (`siderite-server-linux-aarch64.tar.gz`) built alongside x86_64 in CI.
+- `/tps` and `/tpsbar` text now falls back to English on clients without Horizon's strings, instead of showing the raw translation key.
+
 ## 0.1.1 - 2026-12-12
 
 - Automatic updates: at startup (and then every 6 hours) the server checks for a newer signed
