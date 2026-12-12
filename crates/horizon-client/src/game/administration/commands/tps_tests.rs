@@ -34,6 +34,13 @@ fn tps_reports_and_tpsbar_toggles_the_local_players_bar() {
         assert!(game.run_command("tpsbar"));
         let bars = game.boss_overlay.bars(boss_overlay::now_millis());
         assert_eq!(bars.len(), 1, "{bars:?}");
+        // The title reads as text, never as the raw key (a client without
+        // Horizon's strings gets the fallback template).
+        assert!(
+            bars[0].name.plain().starts_with("TPS:"),
+            "{}",
+            bars[0].name.plain()
+        );
         assert!((bars[0].progress - 0.8).abs() < 0.01, "{bars:?}");
         assert_eq!(bars[0].color, 3, "green: {bars:?}");
 

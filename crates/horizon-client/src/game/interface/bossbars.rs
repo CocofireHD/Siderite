@@ -851,8 +851,9 @@ fn translate_tag(key: &str) -> Tag {
 /// fill is the headroom left in the tick budget (the bar reads full while
 /// ticks are cheap, empty once they fill it), and the colour the TPS tier.
 fn tps_offer(tps: f64, average_ms: f64, budget_ms: f64, ping_ms: i32) -> Offer {
-    let name = Text::translate(
+    let name = Text::translate_with_fallback(
         "horizon.tpsbar.title",
+        "TPS: %s, MSPT: %s, Ping: %s",
         &[
             Text::colored(format_fixed(tps, 2), tps_color(tps)),
             Text::colored(
