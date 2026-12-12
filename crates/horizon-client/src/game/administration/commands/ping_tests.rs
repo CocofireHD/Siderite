@@ -16,6 +16,11 @@ fn ping_reports_the_local_players_ping() {
             lines[0].translation_key(),
             Some("horizon.command.ping.self")
         );
+        assert!(
+            lines[0].plain().starts_with("Your ping is"),
+            "{}",
+            lines[0].plain()
+        );
         let ping = lines[0].component();
         assert_eq!(ping["with"][0]["text"], "0 ms", "{ping}");
     });
