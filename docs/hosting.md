@@ -196,7 +196,7 @@ path = ""                    # the game program; empty: the one beside horizon-s
 resources = ""               # the prepared game files; empty: resources/ here, else the usual places
 restart_on_crash = true
 low_memory = false           # true: less memory, slightly slower ticks (see below)
-parallel_tick = false        # true: the tick shares its work among helper threads (see below)
+parallel_tick = true         # the tick shares its work among helper threads (see below); false: vanilla's serial tick
 
 [backups]
 every = "6h"                 # 30m, 6h, 1d...; "0" turns automatic backups off
@@ -208,12 +208,12 @@ auto_download = true         # true: a newer release found at startup (and every
 
 [panel]
 bind = "127.0.0.1:8130"      # this computer only, or a tailnet address (100.x); "" turns it off
-allow_public = false
+allow_public = false         # legacy, ignored (plain HTTP: bind stays loopback/tailnet)
 
 [api]
 bind = ""                    # the control API: a free port on 127.0.0.1, or a fixed one like 127.0.0.1:8131
 token = ""                   # 16 characters or more; "" a new random one at every start
-allow_public = false
+allow_public = false         # legacy, ignored (plain HTTP: bind stays loopback/tailnet)
 ```
 
 The defaults are vanilla 26.3's. Unknown keys and values vanilla would refuse are errors, so a typo stops the
@@ -561,11 +561,14 @@ only. To reach it from your other devices:
 - put your tailnet address in `[panel] bind` (for example `bind = "100.101.102.103:8130"`), or
 - forward the port over SSH: `ssh -L 8130:127.0.0.1:8130 your-server`, then open the link on your computer.
 
-Any other address, such as `0.0.0.0` or a public IP, is refused unless you set `allow_public = true`, and
-even then the panel warns at every start. With `bind = "0.0.0.0:8130"` it answers on every address of this
-computer, so a LAN whose router hands out a new IP keeps working: open `http://<its LAN IP>:8130`, and the
-login link names that IP. It has no passwords to leak: whoever can read the server folder can
-make a login link, and no one else can. Never put it on the open internet.
+Any other address, such as `0.0.0.0`, a LAN address or a public IP, is refused, and no setting opens it:
+`allow_public` is kept only so older files still parse. The panel is plain HTTP, so a public bind would
+carry sign-in over a public interface in cleartext. To reach it from elsewhere, use your tailnet or SSH
+forwarding (above), or put a TLS reverse proxy in front of a loopback or tailnet bind. Such a proxy must
+send the backend its `Host` as the listener's address and port (`127.0.0.1:8130` here): the panel refuses
+any other `Host` (`403 wrong Host`), so keep hostname validation at the proxy and rewrite the forwarded
+`Host` to the upstream's. It has no passwords to leak: whoever can read the server folder can make a
+login link, and no one else can. Never put it on the open internet.
 
 ### A bot or a tool of your own
 
@@ -580,8 +583,12 @@ bind = "127.0.0.1:8131"      # or your tailnet address, 100.x.y.z:8131
 token = "b0t-0nly-2f9c41a7d8e35b60"   # 16 characters or more, no spaces
 ```
 
-The same rules as the panel's hold: a tailnet or loopback address, unless `allow_public = true` (the token is then
-all that guards the server, and it warns at every start). The API can't change `[engine]`, `[panel]`, `[api]` or
+The same rules as the panel's hold: only a tailnet or loopback address — the token travels over plain
+HTTP, so no setting (`allow_public` is legacy and ignored) opens the API to a LAN or the internet; use
+Tailscale, SSH forwarding, or a TLS reverse proxy in front of a loopback/tailnet bind. A proxy there
+must likewise forward the backend `Host` as the listener's address and port (`127.0.0.1:8131` here), or
+the API answers `403 wrong Host` even with a valid token; validate the public hostname at the proxy
+and rewrite `Host` to the upstream's. The API can't change `[engine]`, `[panel]`, `[api]` or
 `[discord]`, nor turn on RCON or another remote console.
 
 ### Chat in a Discord channel
@@ -644,7 +651,8 @@ As in vanilla, a wrong secret or keystore stops the server from starting.
 ### Tools that speak RCON
 
 Hosting panels, Discord bridges and scripts often run commands through RCON, vanilla's remote console, and Horizon's
-server serves it. It's off by default and needs a password; turn it on in `server.toml` (the dotted keys are
+server serves it. It's off by default and needs a password of 16 characters or more (as for `[api] token`: RCON is
+clear text, so a short one could be guessed despite the login throttling); turn it on in `server.toml` (the dotted keys are
 quoted in TOML):
 
 ```toml
@@ -660,12 +668,17 @@ A client logs in with the password and each command runs as one typed in the ser
 output (`horizon-server cmd` does the same from the shell). RCON isn't encrypted: the password and every command
 travel in clear text, and it gives full control of the server. Keep its port closed to the internet: a firewall, a
 tailnet or an SSH tunnel. As in vanilla, an empty password or a port outside 1 to 65535 leaves RCON off with a
-warning in the log, and a port already in use is a warning too, not a server that doesn't start. The settings are
-read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
+warning in the log, and a port already in use is a warning too, not a server that doesn't start. A password
+shorter than 16 characters does the same, with a warning saying so and where to set a longer one: an existing
+short password therefore loses only RCON on the next start (the server and game still run); lengthen
+`"rcon.password"` in `server.toml` (or `rcon.password` in `server.properties`) to 16 characters or more and
+restart the `horizon-server` process to get RCON back — a game restart (`horizon-server restart`, the API
+or the panel) does not recreate the RCON listener, which only a new supervisor process starts. The
+settings are read when the server starts. To turn it off again, set `enable-rcon = false`: taking the lines out of
 `server.toml` leaves what `server.properties` already holds, as for any other key.
 
-Where it differs from vanilla: a connection that hasn't logged in within 30 seconds is closed, at most 16 are open
-at once, and a command a client's TCP splits in two still works.
+Where it differs from vanilla: a password under 16 characters is refused, a connection that hasn't logged in
+within 30 seconds is closed, at most 16 are open at once, and a command a client's TCP splits in two still works.
 
 A command runs from a source named `Rcon`: operators in game see what it did as `[Rcon: ...]` (gray, italic) unless
 `broadcast-rcon-to-ops` is `false`, and a `say` shows as `[Rcon] ...`.
@@ -897,7 +910,7 @@ effect from the environment variable `MIMALLOC_ALLOW_THP=0`. On macOS and Window
 
 ### Parallel tick: `parallel_tick`
 
-Off by default. Under `[engine]`, `parallel_tick = true` starts the game with its parallel tick on: the
+On by default in Siderite (upstream leaves it off). Under `[engine]`, `parallel_tick = true` starts the game with its parallel tick on: the
 phases of the server tick that give the same result in any order share their work among helper threads (at
 most 8, as many as the machine has cores). It applies at the next start. It is the same switch as the
 environment variable `HORIZON_PARALLEL_TICK=1`, for a host that gives you no way to set one (a game panel
@@ -909,6 +922,11 @@ threads, and the server thread then takes what they found, in order, if the mob 
 and caps but not the random draws of one vanilla level, so a world does not spawn the same mobs with the setting on as off.
 It stays on one thread while a native mod listens to spawns, with fewer than 512 chunks to try (about two players' worth) and
 on a machine with one core ([how it works](parallel-natural-spawning.md)).
+
+While a dedicated server's ticks run over their 50 ms budget on average, it also admits
+newly generated chunks into the simulation a few at a time instead of all at once: players
+flying into fresh terrain wait for their chunks (as on vanilla, only faster) rather than the
+tick melting past budget. The cap lifts itself as ticks come back under budget.
 
 One thing differs from the serial tick while it is on: the rolls a mob makes on the level's random (a fish
 leaving its school, a parrot imitating, a brain's durations) come from a random of the mob's own, so that mobs

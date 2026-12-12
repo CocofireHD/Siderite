@@ -24,6 +24,9 @@ horizon-client game::api_values::small_values::recipe_tests::recipe_json_text_fi
 horizon-client game::armor_stands::postbaseline_lodestone_controls::postbaseline_six_slots_noncompass_guard_and_dimension_preservation lib daily resources
 horizon-client game::armor_stands::pumpkin_equippable_use_tests::h207_connected_use_item_adopts_actual_pumpkin_equippable_and_preserves_controls lib daily resources
 horizon-client game::armor_stands::stand_lodestone_inventory_tick_tests::actual_stand_equipment_compasses_tick_after_loaded_lodestone_removal lib daily resources
+horizon-client game::armor_stands::stand_water_fall_tests::a_falling_stand_entering_water_has_its_fall_reset_that_tick lib daily resources
+horizon-client game::armor_stands::stand_water_fall_tests::a_no_gravity_stand_in_flowing_lava_is_pushed_once_a_tick lib daily resources
+horizon-client game::armor_stands::stand_water_fall_tests::a_stand_dropping_into_flowing_water_has_that_current_dragged lib daily resources
 horizon-client game::attachment_index::attached_storage_tests::attached_energy_refuses_past_its_capacity lib daily resources
 horizon-client game::attachment_index::attached_storage_tests::attached_items_are_undone_by_an_abort_and_saved_by_their_codec lib daily resources
 horizon-client game::attachment_index::block_entity_tests::block_entity_rows_follow_load_restore_replacement_and_chunk_unload_in_their_dimension lib daily resources
@@ -436,6 +439,7 @@ horizon-client game::creatures::living_visibility_tests::a_mod_halves_a_guests_v
 horizon-client game::creatures::loaded_arrow_shot_tests::a_falling_rocket_hits_the_ground_and_one_in_water_splashes lib daily resources
 horizon-client game::creatures::loaded_arrow_shot_tests::a_landing_orb_posts_hit_ground_after_a_fall lib daily resources
 horizon-client game::creatures::loaded_arrow_shot_tests::a_rocket_posts_its_shot_once_and_a_silent_one_launches_quietly lib daily resources
+horizon-client game::creatures::loaded_arrow_shot_tests::an_orb_dropping_into_a_bubble_column_forgets_its_fall lib daily resources
 horizon-client game::creatures::loaded_arrow_shot_tests::bow_launch_uses_only_the_first_tick_event lib daily resources
 horizon-client game::creatures::loaded_arrow_shot_tests::crossbow_launch_uses_only_the_first_tick_event lib daily resources
 horizon-client game::creatures::loaded_arrow_shot_tests::damage_by_a_shulker_bullet_teleports_an_open_shulker lib daily resources
@@ -654,6 +658,7 @@ horizon-client game::fireworks::events_tests::launching_from_a_block_and_while_g
 horizon-client game::fireworks::hit_attempt_tests::remaining_hit_callers_observe_refusals_and_zero_damage lib daily resources
 horizon-client game::fireworks::tests::a_flying_rocket_opens_a_motion_run_of_its_own lib daily resources
 horizon-client game::fireworks::tests::a_gliding_firework_drops_leads_and_plays_lead_break lib daily resources
+horizon-client game::first_tick_registration_tests::an_unloaded_chunk_drops_its_inhabited_time_and_a_reloaded_one_reads_it_back lib daily resources
 horizon-client game::first_tick_registration_tests::an_unloaded_chunk_saves_its_ticks_and_a_reloaded_one_gets_them_back lib daily resources
 horizon-client game::first_tick_registration_tests::early_registration_keeps_saved_ticks_and_ticks_nothing lib daily resources
 horizon-client game::first_tick_registration_tests::saved_block_and_fluid_ticks_unpack_when_the_chunk_starts_ticking lib daily resources
@@ -2676,11 +2681,14 @@ horizon-client game::villager_professions::tests::villager_failed_reload_keeps_p
 horizon-client game::villager_professions::tests::villager_game_load_resolves_saved_names_for_both_species_without_reroll lib daily resources
 horizon-client game::villager_professions::tests::villager_game_missing_mod_keeps_both_species_unresolved_and_offers_untouched lib daily resources
 horizon-client game::villager_professions::tests::villager_load_world_save_dir_preserves_custom_workstation lib daily resources
+horizon-client game::villager_professions::tests::villager_mod_namespace_work_sound_registers lib daily resources
 horizon-client game::villager_professions::tests::villager_native_slots_ignore_declaring_mod_order lib daily resources
 horizon-client game::villager_professions::tests::villager_no_mods_world_retains_farmer_composter_and_five_levels lib daily resources
 horizon-client game::villager_professions::tests::villager_overlapping_poi_publishes_zero_entries lib daily resources
 horizon-client game::villager_professions::tests::villager_registered_profession_keeps_a_guest_trade_screen_valid lib daily resources
 horizon-client game::villager_professions::tests::villager_reserved_profession_publishes_zero_entries lib daily resources
+horizon-client game::villager_professions::tests::villager_unknown_vanilla_work_sound_publishes_zero_entries lib daily resources
+horizon-client game::villager_professions::tests::villager_vanilla_work_sound_registers lib daily resources
 horizon-client game::villager_professions::tests::villager_wasm_engineer_declaration_resolves_with_assembler lib daily resources
 horizon-client game::villager_professions::tests::villager_wasm_slots_ignore_declaring_mod_order lib daily resources
 horizon-client game::villagers::birth_tests::rejected_birth_leaves_bed_free_and_parents_resting lib daily resources

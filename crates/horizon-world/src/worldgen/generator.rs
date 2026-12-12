@@ -1375,8 +1375,8 @@ where
                 center.z.wrapping_shl(4),
             ))
     }
-    /// The Y range `getBaseHeight` and `getBaseColumn` answer for: the noise's, or a superflat
-    /// world's whole level (its layers are not bound by any noise settings).
+    /// The Y range `getBaseColumn` answers for: the noise's, or a superflat world's whole level
+    /// (its layers are not bound by any noise settings).
     fn column_range(&self) -> (i32, i32) {
         if self.flat.is_some() {
             (self.settings.level_min_y, self.settings.level_height)
@@ -1384,13 +1384,24 @@ where
             (self.settings.noise_min_y, self.settings.noise_height)
         }
     }
-    /// ChunkGenerator.getBaseHeight: the first free Y above the noise column
-    /// (with aquifers, without terrain adaptation) for a heightmap type.
+    /// `NoiseBasedChunkGenerator.getBaseHeight`: the first free Y above the noise column
+    /// (with aquifers, without terrain adaptation) for a heightmap type. A column with no
+    /// block that counts answers the level's minimum Y (`heightAccessor.getMinY()`), not the
+    /// noise's: a data pack's noise may start above its dimension's floor.
+    ///
+    /// `FlatLevelSource.getBaseHeight` starts its scan at layer index
+    /// `min(layers.size() - 1, getMaxY())`: the level's top Y read as an index, so in a level
+    /// with a negative minimum Y the layers above `min_y + max_y` are never read (Y 256 at
+    /// most in the Overworld). `getBaseColumn` reads them all.
     fn base_height(&self, worker: &mut WorkerState, x: i32, z: i32, kind: HeightmapType) -> i32 {
-        let (min, _) = self.column_range();
-        let mut found = min;
+        let (min, height) = self.column_range();
+        let top = match &self.flat {
+            Some(_) => min.saturating_add(min.saturating_add(height - 1)),
+            None => i32::MAX,
+        };
+        let mut found = self.settings.level_min_y;
         self.noise_column(worker, x, z, &mut |y, state| {
-            if kind.is_opaque(self.data.states.get(state)) {
+            if y <= top && kind.is_opaque(self.data.states.get(state)) {
                 found = y + 1;
                 return true;
             }
@@ -2242,6 +2253,12 @@ where
         self.biome_cache.clear();
         self.lattice_cache.clear();
         self.carver_cache.clear();
+        // The structure starts of every chunk generated, on a server nobody
+        // is on: the same "spares computing it again" cache, released the same
+        // way (see `StructureState::release_starts`).
+        if let Some(structures) = self.structures.as_ref() {
+            structures.release_starts();
+        }
     }
     fn cache_census(&self) -> CacheCensus {
         let (biome_chunks, biome_bytes) = self.biome_cache.census();
@@ -3574,6 +3591,49 @@ mod tests {
         let plain = OverworldGenerator::new(vanilla, 0).unwrap();
         assert!(plain.noise_clamped().is_none());
     }
+    /// `NoiseBasedChunkGenerator.getBaseHeight` falls back to the level's minimum Y: the
+    /// floating islands' noise (from Y 0) in the Overworld's range (from Y -64), with a density
+    /// that leaves every column air, answers -64 (#20696).
+    #[test]
+    fn an_empty_noise_column_above_the_level_floor_has_the_level_min_y_as_base_height() {
+        let root = std::env::var_os("HORIZON_TEST_RESOURCES")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| {
+                Path::new(env!("CARGO_MANIFEST_DIR")).join("../../.local/horizon-client/26.3")
+            });
+        if !root.join("worldgen/world_presets.json").exists() {
+            eprintln!("skipping: no worldgen bundle at {}", root.display());
+            return;
+        }
+        let registry = Box::leak(Box::new(crate::level::data::load_registry(&root).unwrap()));
+        let data = GeneratorData::load(&root.join("worldgen"), registry).unwrap();
+        let preset: Value = serde_json::from_str(&data.world_presets["minecraft:normal"]).unwrap();
+        let mut settings: Value =
+            serde_json::from_str(&data.settings["minecraft:floating_islands"]).unwrap();
+        assert_eq!(settings["noise"]["min_y"], 0);
+        settings["noise_router"]["final_density"] = (-1.0).into();
+        let pipeline = Arc::new(
+            Pipeline::new(
+                data,
+                12345,
+                XoroshiroRandom::new(12345),
+                &preset["dimensions"]["minecraft:overworld"]["generator"],
+                &settings,
+                false,
+                Some((-64, 384)),
+                None,
+            )
+            .unwrap(),
+        );
+        let generator = OverworldGenerator {
+            pipeline: pipeline.clone(),
+            noise_clamped: None,
+        };
+        let mut worker = generator.worker();
+        for kind in [HeightmapType::WorldSurfaceWg, HeightmapType::OceanFloorWg] {
+            assert_eq!(pipeline.base_height(&mut worker.state, 8, 8, kind), -64);
+        }
+    }
     #[test]
     fn end_identity_surface_matches_normal_surface_and_rejects_custom_rules() {
         let root = std::env::var_os("HORIZON_TEST_RESOURCES")
@@ -4218,6 +4278,43 @@ mod tests {
             kept("minecraft:air", true, false, "minecraft:trees_plains"),
             None
         );
+    }
+
+    /// A superflat Overworld of 331 layers (`bedrock,329*stone,grass_block`, top at Y 267):
+    /// `FlatLevelSource.getBaseHeight` reads layer indices up to `getMaxY()` (319) only, so a
+    /// structure's base height is Y 256, inside the stone (26.3 bytecode, #20690).
+    #[test]
+    #[ignore = "daily"]
+    fn a_superflat_base_height_reads_layers_up_to_the_top_y_as_an_index() {
+        let root = test_root();
+        let registry: &'static BlockRegistry = Box::leak(Box::new(
+            crate::level::data::load_registry(&root).expect("registry"),
+        ));
+        let data = GeneratorData::load(&root.join("worldgen"), registry).expect("worldgen data");
+        let settings = FlatSettings {
+            layers: vec![
+                ("minecraft:bedrock".into(), 1),
+                ("minecraft:stone".into(), 329),
+                ("minecraft:grass_block".into(), 1),
+            ],
+            biome: "minecraft:plains".into(),
+            structure_overrides: None,
+            features: false,
+            lakes: false,
+        };
+        let pipeline =
+            Arc::new(OverworldGenerator::flat_pipeline(data, 0, &settings, true).expect("flat"));
+        let mut worker = OverworldGenerator {
+            pipeline: pipeline.clone(),
+            noise_clamped: None,
+        }
+        .worker();
+        for kind in [HeightmapType::WorldSurfaceWg, HeightmapType::OceanFloorWg] {
+            assert_eq!(pipeline.base_height(&mut worker.state, 3, -7, kind), 256);
+        }
+        // `getBaseColumn` has no cap: the grass on top is still there.
+        let column = pipeline.base_column(&mut worker.state, 3, -7, HeightmapType::WorldSurfaceWg);
+        assert_eq!(column.iter().rposition(|&opaque| opaque), Some(330));
     }
 
     /// Seed 1234's strongholds where vanilla 26.3 puts them

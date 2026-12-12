@@ -621,6 +621,7 @@ impl Game<'_> {
                 Text::translate("entity.minecraft.falling_block_type", &[block])
             }
             Target::Mob(id) => self.mob_command_name(id),
+            Target::Dragon(id) => self.dragon_command_name(id),
             other => {
                 // Entity.getDisplayName: the CustomName component, else the type.
                 // An ominous item spawner keeps its compound in its own `raw`.
@@ -1336,13 +1337,20 @@ impl Game<'_> {
         } else if let Some(head) = horizon_client::item_tooltip::player_head_name(s) {
             head.text()
         } else {
-            // Item.getDescriptionId: a block item's is the block's.
+            // Item.getDescriptionId: a block item's is the block's. With neither key
+            // translated (a content mod item without a lang entry), the item is a block
+            // item when a block shares its id; vanilla then shows the untranslated key.
             let (namespace, path) = item.split_once(':').unwrap_or(("minecraft", item));
-            let key = format!("item.{namespace}.{path}");
-            let key = if self.pack.names.get(&key).is_some() {
-                key
+            let item_key = format!("item.{namespace}.{path}");
+            let block_key = format!("block.{namespace}.{path}");
+            let key = if self.pack.names.get(&item_key).is_some() {
+                item_key
+            } else if self.pack.names.get(&block_key).is_some()
+                || self.pack.assets.registry.default_state(item).is_some()
+            {
+                block_key
             } else {
-                format!("block.{namespace}.{path}")
+                item_key
             };
             Text::translate(&key, &[])
         };
@@ -1674,7 +1682,7 @@ impl Game<'_> {
             }
             Target::Item(id) => {
                 if let Some(i) = self.dropped.iter_mut().find(|i| i.id == id) {
-                    i.position = v;
+                    i.set_position(v);
                     i.previous = v;
                     if let Some(r) = rotation {
                         Entity::set_rotation(i, r);
@@ -2380,7 +2388,14 @@ impl Game<'_> {
                     ),
                 )
                 .ok_or_else(|| err("commands.summon.failed.uuid", &[]))?;
-            name = self.target_name(Target::Mob(id));
+            // `spawn_dragon_spawned` gives the level's dragon id, not a mob's.
+            name = if kind == "minecraft:ender_dragon" {
+                // The UUID `Entity`'s constructor gives it, for the name's insertion.
+                let _ = self.uuid_for(id);
+                self.target_name(Target::Dragon(id))
+            } else {
+                self.target_name(Target::Mob(id))
+            };
         } else {
             match short.as_str() {
                 "experience_orb" => {
@@ -2609,7 +2624,7 @@ impl Game<'_> {
         let needs_entity = !self.world.block_entities.stateful_entity(landed.0) && old != new;
         if needs_entity
             && self.res.facts().get(landed).name == new
-            && !self.sculk_place_entity(landed)
+            && !self.sculk_place_entity(key, landed)
             && let Some(entity) = self.new_block_entity_for_state(landed)
         {
             self.world.block_entities.insert(key, entity);
@@ -3828,8 +3843,18 @@ impl Game<'_> {
     }
     /// The game's file of tag `ns:path` of `registry`, or `None` when a part of
     /// the id is no path segment vanilla would read (`FileUtil.isValidPathSegment`),
-    /// so a tag such as `#../..` never reaches outside the game's files.
+    /// so a tag such as `#../..` never reaches outside the game's files, or
+    /// when a world pack's `filter` hides it.
     fn tag_file(&self, registry: &str, ns: &str, path: &str) -> Option<std::path::PathBuf> {
+        if self.world_tables.as_ref().is_some_and(|tables| {
+            horizon_world::pack_filter::any_hides(
+                &tables.filters,
+                ns,
+                &format!("tags/{registry}/{path}.json"),
+            )
+        }) {
+            return None;
+        }
         let segment = |s: &str| {
             !s.is_empty()
                 && s != "."
@@ -4179,6 +4204,8 @@ fn difficulty_names(from: u8, to: u8) -> (&'static str, &'static str) {
 
 #[cfg(test)]
 mod clone_writes_tests;
+#[cfg(test)]
+mod untranslated_item_name_tests;
 
 #[cfg(test)]
 mod air_filter_tests;

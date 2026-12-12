@@ -175,6 +175,7 @@ impl Game<'_> {
             let leather_boots = super::super::worn_boots::leather_boots(&game.armor);
             let freeze_immune = game.wears_freeze_immune();
             let burn_immune = game.wears_burn_from_stepping_immunity();
+            let breathes_under_water = game.player_breathes_under_water();
             let boat = game.riding_boat_fluid_box();
             // LivingEntity.getAirSupply reduction: the helmet's Respiration
             // level, which the window's sync_player_body sets but a served
@@ -279,6 +280,7 @@ impl Game<'_> {
             w.player.leather_boots = leather_boots;
             w.player.freeze_immune = freeze_immune;
             w.player.burn_from_stepping_immune = burn_immune;
+            w.player.breathes_under_water = breathes_under_water;
             let _ = w.server_block_damage(start);
             let _ = w.update_soul_speed_block();
             let _ = w.tick_environment_damage();
@@ -466,6 +468,7 @@ impl Game<'_> {
                 // reaches every player around but the hurt one, whose own
                 // client plays it from handleDamageEvent (arismoko/horizon#4149).
                 MotionEvent::HurtSound(sound) => self.guest_hurt_sound(conn, sound),
+                MotionEvent::LavaBurn { pitch } => self.guest_lava_burn(conn, pitch),
                 // LivingEntity.checkFallDamage: the crumbs reach every player.
                 MotionEvent::Fall(horizon_client::landing::FallEvent::Particles {
                     state,
@@ -731,7 +734,7 @@ pub(super) const HOLDS: &[&str] = &[
     "game.guest_entity_events.is_empty()",
     "game.guest_cooldowns.is_empty()",
     "game.guest_player_sounds.is_empty()",
-    "game.guest_block_sounds.is_empty()",
+    "game.guest_level_sounds.is_empty()",
     "game.guest_equipment_breaks.is_empty()",
     "!horizon_client::block_contact::has_pending()",
 ];
@@ -840,7 +843,7 @@ impl QuietTurn {
             && gate(25, game.guest_entity_events.is_empty())
             && gate(26, game.guest_cooldowns.is_empty())
             && gate(27, game.guest_player_sounds.is_empty())
-            && gate(28, game.guest_block_sounds.is_empty())
+            && gate(28, game.guest_level_sounds.is_empty())
             && gate(29, game.guest_equipment_breaks.is_empty())
             && gate(30, !horizon_client::block_contact::has_pending())
     }

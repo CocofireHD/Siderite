@@ -22,6 +22,7 @@ use horizon_client::{
         Mob, MobData, MobEvent, MobTypes, MobWorld, PlayerView, Seen, Species, Who,
         control::Operation, seen_grid::SeenGrid, spawning::LocalDifficulty,
     },
+    settings::{SOUND_SOURCES, sound_source},
     world::World,
 };
 use horizon_core::{
@@ -458,8 +459,15 @@ struct Host<'a> {
     types: &'a MobTypes,
     created: &'a mut i64,
     spawning: bool,
+    /// The scenario's player, its one player in the level.
+    players: Vec<(Vec3, bool)>,
+    /// Its eyes, unless it spectates.
+    player_eyes: Vec<[f64; 3]>,
 }
 impl HeartHost for Host<'_> {
+    fn players(&self) -> &[(Vec3, bool)] {
+        &self.players
+    }
     fn mob(&self, id: u32) -> Option<&Mob> {
         self.mobs
             .iter()
@@ -499,6 +507,9 @@ impl HeartHost for Host<'_> {
     }
     fn spawning_monsters(&self) -> bool {
         self.spawning
+    }
+    fn player_eyes(&self) -> &[[f64; 3]] {
+        &self.player_eyes
     }
 }
 /// A scenario's beehives as `BeehiveBlockEntity.serverTick` sees the level:
@@ -1154,6 +1165,7 @@ pub fn main() -> horizon_client::Result<()> {
                 ),
                 eye: [p[0], p[1] + f64::from(1.62_f32), p[2]],
                 alive: true,
+                health: 20.0,
                 invulnerable: false,
                 creative: s.creative,
                 sneaking: false,
@@ -1216,6 +1228,7 @@ pub fn main() -> horizon_client::Result<()> {
                     fluid_tables: &motion.fluids,
                     attributes: &motion.attributes,
                     movement: &motion.blocks,
+                    climbing: &motion.climbing,
                     collision: &collision,
                     suffocation: &suffocation,
                     data: &data,
@@ -1240,12 +1253,14 @@ pub fn main() -> horizon_client::Result<()> {
                     others_solid: None,
                     daylight: (world.day_time.rem_euclid(24000)) < 12000,
                     monsters_burn: !(12542..23460).contains(&world.day_time.rem_euclid(24000)),
+                    entity_tags: None,
                     game_time: world.game_time,
                     day_time: world.day_time,
                     raining: s.rain,
                     thundering: s.thunder,
                     level: horizon_core::LevelKey::OVERWORLD,
                     block_tags: &items.block_tags,
+                    entity_tags: None,
                     landing: &motion.landing,
                     biomes: &biomes,
                     mob_griefing: true,
@@ -1264,6 +1279,7 @@ pub fn main() -> horizon_client::Result<()> {
                     asks_animal_tame: false,
                     asks_living_destroy_block: false,
                     asks_baby_spawn: false,
+                    asks_is_ladder: false,
                     border: None,
                     section_writer: None,
                 }
@@ -1348,6 +1364,12 @@ pub fn main() -> horizon_client::Result<()> {
                             types: &types,
                             created: &mut created,
                             spawning: s.spawning,
+                            players: player.iter().map(|p| (p.position, p.spectator)).collect(),
+                            player_eyes: player
+                                .iter()
+                                .filter(|p| !p.spectator)
+                                .map(|p| p.eye)
+                                .collect(),
                         };
                         creaking_heart::creaking_hurt(
                             h,
@@ -1611,6 +1633,12 @@ pub fn main() -> horizon_client::Result<()> {
                     types: &types,
                     created: &mut created,
                     spawning: s.spawning,
+                    players: player.iter().map(|p| (p.position, p.spectator)).collect(),
+                    player_eyes: player
+                        .iter()
+                        .filter(|p| !p.spectator)
+                        .map(|p| p.eye)
+                        .collect(),
                 };
                 creaking_heart::server_tick(
                     h,
@@ -1734,28 +1762,44 @@ pub fn main() -> horizon_client::Result<()> {
                 let _ = writeln!(out, "{t} leads {dropped_leads}");
             }
             for e in &events {
-                if let MobEvent::Sound(name, _, volume, pitch) = e {
+                // Each sound with the `SoundSource` its packet carries: the
+                // name table's for a plain sound, else the one it names.
+                let sound = match e {
+                    MobEvent::Sound(name, _, volume, pitch) => {
+                        let id = format!("minecraft:{name}");
+                        Some((sound_source(&id), id, *volume, *pitch))
+                    }
+                    MobEvent::SourcedSound(name, source, _, volume, pitch) => {
+                        Some((source.index(), format!("minecraft:{name}"), *volume, *pitch))
+                    }
+                    MobEvent::BoundSound {
+                        sound,
+                        source,
+                        volume,
+                        pitch,
+                        ..
+                    } => Some((
+                        source.index(),
+                        format!("minecraft:{sound}"),
+                        *volume,
+                        *pitch,
+                    )),
+                    MobEvent::SoundId(name, _, volume, pitch) => {
+                        Some((sound_source(name), name.clone(), *volume, *pitch))
+                    }
+                    MobEvent::SourcedSoundId(name, source, _, volume, pitch) => {
+                        Some((source.index(), name.clone(), *volume, *pitch))
+                    }
+                    _ => None,
+                };
+                if let Some((source, id, volume, pitch)) = sound {
                     let _ = writeln!(
                         out,
-                        "{t} sound minecraft:{name} {} {}",
-                        f(*volume),
-                        f(*pitch)
+                        "{t} sound {id} {} {} {}",
+                        f(volume),
+                        f(pitch),
+                        SOUND_SOURCES[source]
                     );
-                } else if let MobEvent::BoundSound {
-                    sound,
-                    volume,
-                    pitch,
-                    ..
-                } = e
-                {
-                    let _ = writeln!(
-                        out,
-                        "{t} sound minecraft:{sound} {} {}",
-                        f(*volume),
-                        f(*pitch)
-                    );
-                } else if let MobEvent::SoundId(name, _, volume, pitch) = e {
-                    let _ = writeln!(out, "{t} sound {name} {} {}", f(*volume), f(*pitch));
                 } else if player_hurt(player.as_ref(), e) {
                     // The oracle's survival player, healed and made hurtable every tick,
                     // takes the damage (LivingEntity.playHurtSound).
@@ -1766,7 +1810,7 @@ pub fn main() -> horizon_client::Result<()> {
                     };
                     let _ = writeln!(
                         out,
-                        "{t} sound minecraft:entity.player.{sound} 3f800000 3f800000"
+                        "{t} sound minecraft:entity.player.{sound} 3f800000 3f800000 player"
                     );
                 }
             }

@@ -692,6 +692,11 @@ impl ItemStack {
             extra: None,
         }
     }
+    /// `ItemStack.isEmpty`: the air stack, or a stack whose count has reached
+    /// zero (a save or a mod can leave one).
+    pub fn is_empty(&self) -> bool {
+        self.count == 0 || &*self.item == "minecraft:air"
+    }
     /// The stack `ItemStack.CODEC` reads from `tag` (`id`, `count`,
     /// `components`), as `item_nbt::item_from_nbt` does; None for air or an
     /// id that is no valid identifier. The id is not looked up in a registry.
@@ -700,6 +705,19 @@ impl ItemStack {
     }
     pub fn data(&self) -> Option<&StackData> {
         self.extra.as_deref()
+    }
+    /// `ItemStack.get(DataComponents.TOOLTIP_STYLE)`: the `Identifier` naming
+    /// the tooltip background and frame sprites (`tooltip/<path>_background`
+    /// and `_frame`); None when absent or removed.
+    pub fn tooltip_style(&self) -> Option<String> {
+        let data = self.data()?;
+        if data.other("!minecraft:tooltip_style").is_some() {
+            return None;
+        }
+        match data.other("minecraft:tooltip_style")? {
+            Tag::String(s) => Some(s.to_string_lossy()),
+            _ => None,
+        }
     }
     /// Whether the stack carries component `id`: its own data sets it, or its item has it by
     /// default and the stack's changes don't remove it (a `!id` entry). Reads the live
@@ -1000,6 +1018,27 @@ impl ItemStack {
     pub fn with_potion(mut self, potion: &str) -> Self {
         self.data_mut().potion = Some(Arc::from(potion));
         self
+    }
+    /// The canonical potion id (`minecraft:healing`) a stack's item id names
+    /// when it is a potion registry name rather than an item: no vanilla item
+    /// carries a potion's id, so such a stack is a potion whose contents were
+    /// written where its item belongs. Saving or sending it as-is puts an id
+    /// no item registry holds on disk and on the wire, and a vanilla client
+    /// refuses the whole inventory packet at login (Siderite #3).
+    pub fn potion_item_id(item: &str) -> Option<String> {
+        horizon_client_core::potions::potion(item).map(|def| format!("minecraft:{}", def.id))
+    }
+    /// This stack as the potion its item id names, when it does (#3): the
+    /// item becomes `minecraft:potion` and the name its contents, unless the
+    /// stack already carries contents of its own.
+    pub fn repaired_potion_stack(&self) -> Option<ItemStack> {
+        let potion = Self::potion_item_id(&self.item)?;
+        let mut repaired = self.clone();
+        repaired.item = "minecraft:potion".into();
+        if repaired.potion().is_none() {
+            repaired = repaired.with_potion(&potion);
+        }
+        Some(repaired)
     }
     /// `ItemStack.isSameItemSameComponents`.
     pub fn same_item_same_components(&self, other: &Self) -> bool {
@@ -1348,8 +1387,35 @@ fn explosion_from(e: &Tag) -> crate::firework::FireworkExplosion {
             .unwrap_or(false),
     }
 }
+/// `components` with `minecraft:potion_contents` naming `potion`, unless the
+/// patch already carries contents (a string, or a compound with a `potion`).
+/// The repair a potion-named item id needs on the way out (#3).
+pub(crate) fn ensure_potion_contents(components: Option<Tag>, potion: &str) -> Tag {
+    let mut map = match components {
+        Some(Tag::Compound(map)) => map,
+        _ => Default::default(),
+    };
+    let key = JavaString::from("minecraft:potion_contents");
+    let named = match map.get(&key) {
+        Some(Tag::String(_)) => true,
+        Some(contents) => contents.get("potion").is_some(),
+        None => false,
+    };
+    if !named {
+        map.insert(
+            key,
+            Tag::compound([(
+                "potion",
+                Tag::String(horizon_world::datafix::dynamic::namespaced(potion).as_str().into()),
+            )]),
+        );
+    }
+    Tag::Compound(map)
+}
 /// An `ItemStackTemplate`: `{id, count?, components?}`.
 fn template_tag(stack: &ItemStack) -> Tag {
+    let repaired = stack.repaired_potion_stack();
+    let stack = repaired.as_ref().unwrap_or(stack);
     let mut entries = vec![("id", Tag::String((&*stack.item).into()))];
     if stack.count != 1 {
         entries.push(("count", Tag::Int(stack.count as i32)));
@@ -1372,7 +1438,13 @@ pub fn template_from(tag: &Tag) -> Option<ItemStack> {
     use horizon_world::datafix::dynamic::namespaced;
 
     match tag {
-        Tag::String(id) => Some(ItemStack::new(&namespaced(&id.to_string_lossy()), 1)),
+        Tag::String(id) => {
+            let id = namespaced(&id.to_string_lossy());
+            Some(match ItemStack::potion_item_id(&id) {
+                Some(potion) => ItemStack::new("minecraft:potion", 1).with_potion(&potion),
+                None => ItemStack::new(&id, 1),
+            })
+        }
         _ => {
             let id = namespaced(&tag.get("id").and_then(string)?);
             // `ItemStackTemplate.CODEC`: `count` is `ExtraCodecs.intRange(1, 99)`, so a
@@ -1381,7 +1453,16 @@ pub fn template_from(tag: &Tag) -> Option<ItemStack> {
             if !(1..=99).contains(&count) {
                 return None;
             }
-            let (damage, extra) = decode_components_for_item(&id, tag.get("components"));
+            // A potion registry name where the item belongs (#3): read it as
+            // the potion it names, with that potion as its contents.
+            let (id, components) = match ItemStack::potion_item_id(&id) {
+                Some(potion) => (
+                    "minecraft:potion".to_owned(),
+                    Some(ensure_potion_contents(tag.get("components").cloned(), &potion)),
+                ),
+                None => (id, tag.get("components").cloned()),
+            };
+            let (damage, extra) = decode_components_for_item(&id, components.as_ref());
             Some(ItemStack {
                 item: Arc::from(id.as_str()),
                 count: count as u32,
@@ -1694,8 +1775,13 @@ pub fn encode_components_with_items(stack: &ItemStack, items: &crate::items::Ite
             if *size > 0 && *size as u32 == prototype.max_stack);
     // A durable prototype carries DAMAGE 0 (`Item.Properties.durability`), so the
     // explicit zero `components_tag` keeps for a stack-declared MAX_DAMAGE equals it.
-    let same_damage =
-        prototype.max_damage > 0 && matches!(components.get("minecraft:damage"), Some(Tag::Int(0)));
+    // A pack's MAX_DAMAGE-only or pre-damaged prototype has no such value.
+    let same_damage = prototype.damage == 0
+        && prototype
+            .components
+            .iter()
+            .any(|id| id == "minecraft:damage")
+        && matches!(components.get("minecraft:damage"), Some(Tag::Int(0)));
     if let Tag::Compound(entries) = &mut components {
         if same_stack_size {
             entries.remove(&JavaString::from("minecraft:max_stack_size"));
@@ -1856,19 +1942,25 @@ fn components_tag_inner(
             ));
         }
         if d.ominous_banner {
-            let layer = |pattern: &str, color: &str| {
-                Tag::compound([
-                    (
-                        "pattern",
-                        Tag::String(format!("minecraft:{pattern}").as_str().into()),
-                    ),
-                    ("color", Tag::String(color.into())),
-                ])
-            };
-            entries.push((
-                "minecraft:banner_patterns",
-                Tag::List(OMINOUS_LAYERS.iter().map(|(p, c)| layer(p, c)).collect()),
-            ));
+            // The flag stands for the captain's patch, but a banner washed in
+            // a cauldron keeps fewer layers: save the ones it has (the layers
+            // are written above when there are any), and only a flag-only
+            // stack gets the canonical set.
+            if d.banner_patterns.is_empty() {
+                let layer = |pattern: &str, color: &str| {
+                    Tag::compound([
+                        (
+                            "pattern",
+                            Tag::String(format!("minecraft:{pattern}").as_str().into()),
+                        ),
+                        ("color", Tag::String(color.into())),
+                    ])
+                };
+                entries.push((
+                    "minecraft:banner_patterns",
+                    Tag::List(OMINOUS_LAYERS.iter().map(|(p, c)| layer(p, c)).collect()),
+                ));
+            }
             if d.other("minecraft:tooltip_display").is_none() {
                 entries.push(("minecraft:tooltip_display", ominous_tooltip_display()));
             }
@@ -2131,6 +2223,9 @@ fn decode_component_patch(
                 .collect(),
             _ => Vec::new(),
         },
+        // The raid captain's patch is all four components: an outpost banner
+        // has the name and rarity but no hidden pattern tooltip, and keeps
+        // them in `other` so its layers still show.
         ominous_banner: seen
             .item_name
             .and_then(|n| n.get("translate"))
@@ -2139,7 +2234,8 @@ fn decode_component_patch(
             == Some("block.minecraft.ominous_banner")
             && matches!(
                 seen.banner_patterns,
-                Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len()),
+                Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len())
+            && c.get("minecraft:tooltip_display") == Some(&ominous_tooltip_display()),
         ominous_amplifier: seen
             .amplifier
             .and_then(crate::properties::component_int)
@@ -3930,6 +4026,36 @@ mod tests {
     }
 
     #[test]
+    fn tooltip_style_round_trips() {
+        let components = Tag::compound([(
+            "minecraft:tooltip_style",
+            Tag::String("sunfall:rare".into()),
+        )]);
+        let (_, extra) = decode_components(Some(&components));
+        let mut stack = ItemStack::new("minecraft:stone", 1);
+        stack.extra = extra;
+        assert_eq!(stack.tooltip_style().as_deref(), Some("sunfall:rare"));
+        let encoded = encode_components(&stack).expect("the style is saved");
+        assert_eq!(
+            encoded.get("minecraft:tooltip_style"),
+            Some(&Tag::String("sunfall:rare".into()))
+        );
+
+        // A removal marker wins over a style the prototype may have.
+        let removed = Tag::compound([
+            (
+                "minecraft:tooltip_style",
+                Tag::String("sunfall:rare".into()),
+            ),
+            ("!minecraft:tooltip_style", Tag::String("".into())),
+        ]);
+        let (_, extra) = decode_components(Some(&removed));
+        let mut stack = ItemStack::new("minecraft:stone", 1);
+        stack.extra = extra;
+        assert_eq!(stack.tooltip_style(), None);
+    }
+
+    #[test]
     fn banner_pattern_patch_elides_only_the_prototype_value() {
         let key = "minecraft:banner_patterns";
         let empty = Tag::List(Vec::new());
@@ -3978,6 +4104,59 @@ mod tests {
         bottle.data_mut().ominous_amplifier = Some(3);
         let (_, back) = decode_components(encode_components(&bottle).as_ref());
         assert_eq!(back.unwrap().ominous_amplifier, Some(3));
+    }
+
+    /// A pillager outpost's banner has the ominous name and rarity, but not
+    /// the hidden pattern tooltip of the captain's: its layers still show, and
+    /// the components stay in `other` so they save and reach clients unchanged.
+    #[test]
+    fn an_outpost_banner_is_named_without_hiding_its_layers() {
+        let components = patch(
+            r#"{"minecraft:banner_patterns":[
+                 {pattern:"minecraft:rhombus",color:"cyan"},
+                 {pattern:"minecraft:stripe_bottom",color:"light_gray"},
+                 {pattern:"minecraft:stripe_center",color:"gray"},
+                 {pattern:"minecraft:border",color:"light_gray"},
+                 {pattern:"minecraft:stripe_middle",color:"black"},
+                 {pattern:"minecraft:half_horizontal",color:"light_gray"},
+                 {pattern:"minecraft:circle",color:"light_gray"},
+                 {pattern:"minecraft:border",color:"black"}],
+               "minecraft:item_name":{translate:"block.minecraft.ominous_banner"},
+               "minecraft:rarity":"uncommon"}"#,
+        );
+        let mut stack = ItemStack::new("minecraft:white_banner", 1);
+        (stack.damage, stack.extra) = decode_components(Some(&Tag::Compound(components.clone())));
+        let data = stack.data().unwrap();
+        assert!(
+            !data.ominous_banner,
+            "the captain's patch also hides the layers"
+        );
+        assert_eq!(data.other("minecraft:tooltip_display"), None);
+        assert_eq!(
+            data.other("minecraft:item_name"),
+            components.get(&"minecraft:item_name".into())
+        );
+        assert_eq!(data.banner_patterns.len(), OMINOUS_LAYERS.len());
+        assert_eq!(encode_components(&stack), Some(Tag::Compound(components)));
+    }
+
+    /// Washing a captain's banner takes its top layer; saving keeps the
+    /// layers it has instead of writing the canonical set back.
+    #[test]
+    fn a_washed_ominous_banner_saves_the_layers_it_has() {
+        let mut banner = ItemStack::new("minecraft:white_banner", 1);
+        let data = banner.data_mut();
+        data.ominous_banner = true;
+        data.banner_patterns = OMINOUS_LAYERS[..7]
+            .iter()
+            .map(|(pattern, color)| BannerLayer::new(&format!("minecraft:{pattern}"), color))
+            .collect();
+        let expected = data.banner_patterns.clone();
+        let tag = encode_components(&banner).unwrap();
+        assert_eq!(
+            crate::banner_layer::layers_from_nbt(tag.get("minecraft:banner_patterns")),
+            expected
+        );
     }
     #[test]
     fn plain_stacks_have_no_components() {
@@ -4210,7 +4389,8 @@ mod tests {
                 == Some("block.minecraft.ominous_banner")
                 && matches!(
                     c.get("minecraft:banner_patterns"),
-                    Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len()),
+                    Some(Tag::List(layers)) if layers.len() == OMINOUS_LAYERS.len())
+                && c.get("minecraft:tooltip_display") == Some(&ominous_tooltip_display()),
             ominous_amplifier: c
                 .get("minecraft:ominous_bottle_amplifier")
                 .and_then(int)
@@ -4701,5 +4881,13 @@ mod written_book_tests {
         assert_eq!(template(Some(0)), None);
         assert_eq!(template(Some(100)), None);
         assert_eq!(template(Some(-1)), None);
+    }
+
+    /// `ItemStack.isEmpty`: the air stack or a count of zero.
+    #[test]
+    fn an_item_stack_is_empty_after_air_or_a_zero_count() {
+        assert!(ItemStack::new("minecraft:air", 1).is_empty());
+        assert!(ItemStack::new("minecraft:stone", 0).is_empty());
+        assert!(!ItemStack::new("minecraft:stone", 1).is_empty());
     }
 }

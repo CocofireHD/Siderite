@@ -6,12 +6,16 @@ mod collision_exclusion_tests;
 mod effect_meta_tests;
 #[path = "far_tests.rs"]
 mod far_tests;
+mod floating_kick_tests;
+mod glide_landing_tests;
 mod glide_motion_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
+mod may_fly_float_tests;
 mod menu_sync_tests;
+mod move_obstacle_tests;
 mod ordered_inbox_tests;
 mod pending_move_bound_tests;
 mod pending_move_scope_tests;
@@ -778,6 +782,19 @@ fn add_alice(hub: &mut Hub) -> std::sync::mpsc::Receiver<crate::lan::Out> {
     alice.dimension = "minecraft:overworld".into();
     hub.guests.push(alice);
     rx
+}
+
+/// handleUseItem's turn: the yaw is wrapped, the pitch wrapped and clamped to 90 degrees, and a
+/// value that isn't finite leaves the old one (Entity.setYRot/setXRot).
+#[test]
+fn a_use_item_turn_is_wrapped_and_drops_values_that_are_not_finite() {
+    let (mut hub, _rx) = hub_with_a_guest();
+    hub.snap_rotation(0, Some((540.0, 135.0)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (-180.0, 90.0));
+    hub.snap_rotation(0, Some((f32::NAN, -100.0)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (-180.0, -90.0));
+    hub.snap_rotation(0, Some((30.0, f32::INFINITY)));
+    assert_eq!((hub.guests[0].yaw, hub.guests[0].pitch), (30.0, -90.0));
 }
 
 /// A mod's list name is kept by UUID and goes to every client that has the player's Tab entry, and
@@ -1767,7 +1784,7 @@ fn a_new_chat_session_waits_behind_chat_the_mods_hold() {
             unsigned_content: None,
         }),
         bound: Box::new(play::ChatTypeBound {
-            chat_type: 0,
+            chat_type: play::ChatTypeHolder::Registry(0),
             name: horizon_core::nbt::Tag::String("Bob".into()),
             target: None,
         }),

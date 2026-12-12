@@ -403,7 +403,8 @@ impl Game<'_> {
             craft_result: None,
             menu_title: None,
             menu_title_snapshot: None,
-            state_id: 0,
+            inventory_state_id: 0,
+            menu_state_id: 0,
             use_target: None,
             menu_extra: None,
             entities: HashMap::new(),
@@ -420,6 +421,7 @@ impl Game<'_> {
             first_passenger: false,
             passenger_index: 0,
             pending_items: HashMap::new(),
+            entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
             flash_on_set_health: false,
             game_mode: 0,
@@ -470,6 +472,7 @@ impl Game<'_> {
             input: Default::default(),
             pending_keys: InputQueue::new(queued_keys::PENDING_KEYS),
             swap_answer: [false; 2],
+            unpredicted_use: [false; 2],
             stop_mining: false,
             placing: None,
             flat: false,
@@ -505,6 +508,9 @@ impl Game<'_> {
         self.perf.world_opening();
         self.world_biomes = None;
         self.world_biomes_base = None;
+        // The tables of a replay this one replaces: a recording without its own registries
+        // sets none.
+        self.set_server_items(None);
         let root = self.options.resources.clone();
         let builtin = builtin_registries(&root).ok_or("Resources are incomplete")?;
         let lang = Arc::new(horizon_client::net::load_language(&root));
@@ -604,7 +610,8 @@ impl Game<'_> {
             builtin: builtin.clone(),
             status: "Playing Studio Replay".into(),
             lang,
-            // A recording holds no configuration phase: the clocks `SetTime` names resolve here.
+            // For a recording that kept no registries, the clocks `SetTime` names resolve here;
+            // a kept configuration replaces these (`apply_replay_registries`).
             registries: Arc::new(super::super::replay::replay_dynamic_registries(
                 &self.ui.registries.clocks,
                 &builtin,
@@ -658,7 +665,8 @@ impl Game<'_> {
             craft_result: None,
             menu_title: None,
             menu_title_snapshot: None,
-            state_id: 0,
+            inventory_state_id: 0,
+            menu_state_id: 0,
             use_target: None,
             menu_extra: None,
             entities: HashMap::new(),
@@ -675,6 +683,7 @@ impl Game<'_> {
             first_passenger: false,
             passenger_index: 0,
             pending_items: HashMap::new(),
+            entity_mirror: Default::default(),
             health: (20.0, 20, 5.0),
             flash_on_set_health: false,
             game_mode: 0,
@@ -725,6 +734,7 @@ impl Game<'_> {
             input: Default::default(),
             pending_keys: InputQueue::new(queued_keys::PENDING_KEYS),
             swap_answer: [false; 2],
+            unpredicted_use: [false; 2],
             stop_mining: false,
             placing: None,
             flat: false,
@@ -842,6 +852,7 @@ impl Game<'_> {
         if let Some(mut r) = self.remote.take() {
             r.session.disconnect();
         }
+        self.set_server_items(None);
         super::super::lan::sync::forget_sync_data();
         self.gui.atlas.clear_object_skins();
         if transferring {
@@ -898,6 +909,8 @@ impl Game<'_> {
         if let Some(r) = self.renderer.as_mut() {
             r.clear_sections(self.world.layout());
         }
+        // DisconnectionDetails: what an exception left goes to this screen, or with the world.
+        let details = self.disconnect_details.take().unwrap_or_default();
         if transferring {
             return Ok(());
         }
@@ -919,6 +932,8 @@ impl Game<'_> {
                 retry: None,
                 lines: std::cell::Cell::new(1),
                 to_title: single_player,
+                report: details.report,
+                bug_report: details.bug_report,
             },
             None => horizon_client::multiplayer::Screen::list(&saves),
         });
