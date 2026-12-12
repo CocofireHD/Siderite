@@ -1341,6 +1341,26 @@ impl Game<'_> {
             if observe_level && let Some(level) = self.level(dim.id()) {
                 self.native_level_tick_pre(level);
             }
+            if server {
+                // Pace admission by the tick budget: while ticks run over
+                // it, only a few finished chunks join the simulation per
+                // tick, so a crowd flying into fresh terrain waits for its
+                // chunks (as vanilla's slower generation makes it) instead
+                // of the simulated area - and with it every tick - growing
+                // past the budget. Uncapped while ticks are comfortably
+                // under it, and before the average has samples to read.
+                let avg_ms = self.clock.average_nanos() as f64 / 1_000_000.0;
+                self.streaming.finalize_per_update =
+                    if self.clock.tick_samples_taken() < 20 || avg_ms <= 38.0 {
+                        usize::MAX
+                    } else if avg_ms > 48.0 {
+                        4
+                    } else if avg_ms > 42.0 {
+                        12
+                    } else {
+                        32
+                    };
+            }
             horizon_client::spans::time("dedicated_streaming", || {
                 self.update_dedicated_streaming();
             });

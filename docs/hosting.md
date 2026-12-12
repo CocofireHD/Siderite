@@ -196,7 +196,7 @@ path = ""                    # the game program; empty: the one beside horizon-s
 resources = ""               # the prepared game files; empty: resources/ here, else the usual places
 restart_on_crash = true
 low_memory = false           # true: less memory, slightly slower ticks (see below)
-parallel_tick = false        # true: the tick shares its work among helper threads (see below)
+parallel_tick = true         # the tick shares its work among helper threads (see below); false: vanilla's serial tick
 
 [backups]
 every = "6h"                 # 30m, 6h, 1d...; "0" turns automatic backups off
@@ -910,7 +910,7 @@ effect from the environment variable `MIMALLOC_ALLOW_THP=0`. On macOS and Window
 
 ### Parallel tick: `parallel_tick`
 
-Off by default. Under `[engine]`, `parallel_tick = true` starts the game with its parallel tick on: the
+On by default in Siderite (upstream leaves it off). Under `[engine]`, `parallel_tick = true` starts the game with its parallel tick on: the
 phases of the server tick that give the same result in any order share their work among helper threads (at
 most 8, as many as the machine has cores). It applies at the next start. It is the same switch as the
 environment variable `HORIZON_PARALLEL_TICK=1`, for a host that gives you no way to set one (a game panel
@@ -922,6 +922,11 @@ threads, and the server thread then takes what they found, in order, if the mob 
 and caps but not the random draws of one vanilla level, so a world does not spawn the same mobs with the setting on as off.
 It stays on one thread while a native mod listens to spawns, with fewer than 512 chunks to try (about two players' worth) and
 on a machine with one core ([how it works](parallel-natural-spawning.md)).
+
+While a dedicated server's ticks run over their 50 ms budget on average, it also admits
+newly generated chunks into the simulation a few at a time instead of all at once: players
+flying into fresh terrain wait for their chunks (as on vanilla, only faster) rather than the
+tick melting past budget. The cap lifts itself as ticks come back under budget.
 
 One thing differs from the serial tick while it is on: the rolls a mob makes on the level's random (a fish
 leaving its school, a parrot imitating, a brain's durations) come from a random of the mob's own, so that mobs
