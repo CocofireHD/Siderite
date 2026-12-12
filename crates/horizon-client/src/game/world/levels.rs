@@ -1637,6 +1637,9 @@ impl Game<'_> {
                     // A portal ticket keeps its dimension active
                     // (`TicketType.shouldKeepDimensionActive`).
                     || !self.portal_tickets_in(*d).is_empty()
+                    // So does an ender pearl ticket: the pearl waits in this
+                    // level for an owner who may be in another one.
+                    || !self.ender_pearl_tickets_in(*d).is_empty()
                     // So does a viewed `Ticking` area (arismoko/horizon#3716), for its chunks only.
                     || self.viewed_level(*d) == Some(true)
                     // A reset's spawn search runs in the Overworld's turn, whoever else is playing.
@@ -1672,6 +1675,31 @@ impl Game<'_> {
             .portal_tickets()
             .iter()
             .map(|t| (t.chunk, (block_ticking - t.level).max(1)))
+            .collect()
+    }
+
+    /// The `ENDER_PEARL` ticket chunks of `dim`'s level: its player-owned
+    /// pearls waiting there for an owner who is online, in this level or
+    /// another (`TicketType.ENDER_PEARL` keeps its dimension active).
+    pub(super) fn ender_pearl_tickets_in(&self, dim: Dim) -> Vec<(i32, i32)> {
+        if dim == self.dim {
+            self.ender_pearl_ticket_chunks()
+        } else {
+            self.levels
+                .parked
+                .get(&dim)
+                .map_or_else(Vec::new, |p| self.ender_pearl_chunks_in(p.projectiles.iter()))
+        }
+    }
+
+    /// The areas the level in place's ender pearl tickets keep streamed: the
+    /// pearl's chunk and a ring around it (an `extra` area of radius 1
+    /// finishes its chunks a ring further, the ticket's `FULL` ring), as the
+    /// portal tickets' areas do for theirs.
+    pub(super) fn ender_pearl_ticket_areas(&self) -> Vec<((i32, i32), i32)> {
+        self.ender_pearl_ticket_chunks()
+            .into_iter()
+            .map(|chunk| (chunk, 1))
             .collect()
     }
 

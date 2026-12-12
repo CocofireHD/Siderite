@@ -23,7 +23,7 @@ ThreadedLevelLightEngine.waitForPendingTasks	skip:java		future that completes wh
 ThrottlingChunkTaskDispatcher.popTasks	skip:other		caps chunk tasks in flight; Horizon schedules chunk work on its own worker pool
 ThrottlingChunkTaskDispatcher.getDebugStatus	skip:debug
 Ticket.toString	skip:debug
-Ticket.decreaseTicksLeft	inline	crates/horizon-client/src/game/world/end.rs::Game::keep_gateway_destinations	an End portal ticket (300, ThrownEnderpearl.placePortalTicket) counts down once a tick while its pearl waits; the ender pearl 40 and post-teleport 5 tickets are not modelled
+Ticket.decreaseTicksLeft	inline	crates/horizon-client/src/game/world/end.rs::Game::keep_gateway_destinations	an End portal ticket (300, ThrownEnderpearl.placePortalTicket) counts down once a tick while its pearl waits; the ender pearl ticket (40) is derived from the live pearl and refreshed while it waits (ticket_levels::Sources::ender_pearls); the post-teleport 5 ticket is not modelled
 Ticket.isTimedOut	inline	crates/horizon-client/src/game/world/end.rs::Game::keep_gateway_destinations	the portal ticket is dropped when its count reaches 0 (vanilla waits for a negative tick); no other ticket type times out
 WorldGenRegion.<init>	port	crates/horizon-world/src/worldgen/feature_region.rs::TerrainRegion::new	the region is a set of chunks around the centre
 WorldGenRegion.hasChunk	port	crates/horizon-world/src/worldgen/feature_region.rs::TerrainRegion::chunk	a chunk is there when it is in the region's index, not by the step's dependency distance
