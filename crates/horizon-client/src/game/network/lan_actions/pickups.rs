@@ -375,3 +375,61 @@ mod pickup_reach_tests;
 #[cfg(test)]
 #[path = "tests/orb_merge_contract_tests.rs"]
 mod orb_merge_contract_tests;
+
+/// The block columns (x, z) the box of any arrow on the projectile list reaches, kept with the list's
+/// [`ListStamp`](horizon_client::join_seq::ListStamp) and built again after any write to it. A box that meets an
+/// area shares a column with it (a point of their overlap lies in both), so "no column" is "no arrow there".
+#[derive(Default)]
+pub(in crate::game) struct ArrowColumns {
+    stamp: Option<horizon_client::join_seq::ListStamp>,
+    cells: horizon_client::fast_hash::FxHashSet<(i32, i32)>,
+}
+impl ArrowColumns {
+    /// Whether an arrow's box (`guest_arrows`: 0.5 wide, 0.5 high at its position) may meet `area`.
+    pub(in crate::game) fn may_reach(
+        &mut self,
+        shots: &horizon_client::join_seq::JoinList<horizon_client::projectiles::Projectile, false>,
+        area: Aabb,
+    ) -> bool {
+        if self.stamp != Some(shots.stamp()) {
+            self.stamp = Some(shots.stamp());
+            self.fill(
+                shots
+                    .iter()
+                    .filter(|s| s.arrow.is_some())
+                    .map(|s| s.position),
+            );
+        }
+        self.reaches(area)
+    }
+
+    /// The columns of the arrows at `positions`.
+    fn fill(&mut self, positions: impl Iterator<Item = Vec3>) {
+        self.cells.clear();
+        for p in positions {
+            for cx in (p.x - 0.25).floor() as i32..=(p.x + 0.25).floor() as i32 {
+                for cz in (p.z - 0.25).floor() as i32..=(p.z + 0.25).floor() as i32 {
+                    self.cells.insert((cx, cz));
+                }
+            }
+        }
+    }
+
+    /// Whether any kept column lies under `area`.
+    fn reaches(&self, area: Aabb) -> bool {
+        if self.cells.is_empty() {
+            return false;
+        }
+        let (lo, hi) = (area.min_position(), area.max_position());
+        let (x0, x1) = (lo.x.floor() as i32, hi.x.floor() as i32);
+        let (z0, z1) = (lo.z.floor() as i32, hi.z.floor() as i32);
+        // A box that is not a number reaches nowhere a column can say: let the walk answer.
+        if !(lo.x.is_finite() && lo.z.is_finite() && hi.x.is_finite() && hi.z.is_finite())
+            || x1 - x0 > 64
+            || z1 - z0 > 64
+        {
+            return true;
+        }
+        (x0..=x1).any(|x| (z0..=z1).any(|z| self.cells.contains(&(x, z))))
+    }
+}

@@ -102,6 +102,30 @@ fn adjacent_manifests(executable: &Path) -> Vec<horizon_mod_package::Manifest> {
         .collect()
 }
 
+/// The manifest name of `caller` when the package the game loaded for it, among `loaded` (the native packages
+/// The manifest name of `caller` when the package the game loaded for it, among `loaded` (the native packages
+/// `Runtime::load` checked against the compiled mods at startup), turns on the permission `grants` reads and
+/// `disabled` does not say the player turned it off; else None (also for an unidentified caller). Nothing on disk
+/// is read: another file with the same id, or a package that is not running, never grants.
+pub(in crate::game) fn grant_from<'a>(
+    caller: Option<&str>,
+    loaded: impl IntoIterator<Item = &'a horizon_mod_package::Manifest>,
+    disabled: impl Fn(&str) -> bool,
+    grants: impl Fn(&horizon_mod_package::manifest::Native) -> bool,
+) -> Option<String> {
+    let caller = caller?;
+    loaded.into_iter().find_map(|manifest| {
+        let declares = manifest.native.as_ref().is_some_and(&grants);
+        granted_name(
+            Some(caller),
+            &manifest.id,
+            &manifest.name,
+            declares,
+            disabled(&manifest.id),
+        )
+    })
+}
+
 impl Game<'_> {
     pub(in crate::game) fn title_state(&self) -> TitleState {
         if self.screen != Screen::Playing {

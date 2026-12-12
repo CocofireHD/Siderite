@@ -3715,9 +3715,6 @@ impl Game<'_> {
                     .map(|chunk| (chunk, 1)),
             )
             .chain(self.portal_ticket_areas())
-            // The chunks of the players' waiting ender pearls, which their
-            // `ENDER_PEARL` tickets keep entity ticking.
-            .chain(self.ender_pearl_ticket_areas())
             .chain(self.viewed_extra())
             // The chunk the world spawn search is waiting for after a reset, which no player has loaded.
             .chain(self.world_spawn_search_area())
