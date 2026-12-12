@@ -2066,7 +2066,6 @@ impl Game<'_> {
         wait: bool,
     ) -> Result<()> {
         self.spawn_loaded_entities();
-        let census = self.collect_entity_provenance(keys);
         let chunks = self.entity_chunks(keys, false);
         self.prune_entity_memory();
         if wait {

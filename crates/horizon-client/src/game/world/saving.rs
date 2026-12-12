@@ -487,7 +487,6 @@ impl Game<'_> {
             }
         }
         let mut keys: Vec<_> = self.world.modified.iter().copied().collect();
-        let census = self.collect_chunk_provenance(keys.iter().copied());
         // The same chunk order whichever way the set iterates, so passes are reproducible.
         keys.sort_unstable();
         let more = cap.is_some_and(|cap| keys.len() > cap);
