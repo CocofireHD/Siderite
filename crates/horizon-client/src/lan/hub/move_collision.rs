@@ -79,19 +79,25 @@ impl Hub {
         )
     }
 
-    /// Whether guest `i`'s box at `at` rests on something: the same collision as a move's,
-    /// exclusions included, cuts a little fall from there short. Unlike [`Self::collide`]'s
-    /// `stands`, it doesn't need the move to have come down onto it: a client sends a landing
-    /// already clipped to the floor.
+    /// Whether guest `i`'s box at `at` rests on something: the same collision as a move's
+    /// (blocks and the entities that `canBeCollidedWith` the guest, exclusions included),
+    /// cuts a little fall from there short. Unlike [`Self::collide`]'s `stands`, it doesn't
+    /// need the move to have come down onto it: a client sends a landing already clipped to
+    /// the floor, and a guest standing still on a held-still happy ghast (or a boat, a
+    /// shulker) rests on an entity with no block under it.
     pub(super) fn supported(&self, i: usize, at: [f64; 3], ctx: &TickCtx) -> bool {
         let g = &self.guests[i];
         let Some(binding) = ctx.collision else {
             return false;
         };
-        let mut scene = SceneCollisions {
-            world: ctx.world,
-            binding,
-            subject: None,
+        let mut scene = EntityCollisions {
+            blocks: SceneCollisions {
+                world: ctx.world,
+                binding,
+                subject: None,
+            },
+            entities: &self.entity_colliders,
+            border: None,
         };
         if g.collision_exclusions.is_empty() {
             return rests(g, at, &mut scene);

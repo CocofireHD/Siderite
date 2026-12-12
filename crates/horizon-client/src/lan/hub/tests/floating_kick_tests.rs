@@ -4,6 +4,7 @@
 use super::ground_claim_tests::air_only;
 use super::pending_move_tests::{InboxItem, standing, tick_end, with_input_context};
 use super::*;
+use horizon_core::geometry::{Aabb, Vec3};
 use horizon_protocol::packets::Empty;
 use horizon_world::{
     block_collision::BlockCollisionRegistry, collision::CachedCollisionRegistry,
@@ -284,6 +285,34 @@ fn a_client_that_cant_fall_yet_is_not_floating() {
             );
         });
     }
+}
+
+#[test]
+fn a_guest_standing_on_an_entity_is_not_floating() {
+    // Standing still on a held-still happy ghast (or a boat, a shulker): no block under
+    // the guest, and no move that came down onto anything, yet it rests on the entity —
+    // past the 80-tick floating allowance it is not kicked for flying.
+    in_air(|ctx| {
+        let mut hub = standing(false, vec![]);
+        hub.guests.update(0, |g| {
+            g.loading = false;
+            g.loaded = true;
+            g.sent_chunks.insert((0, 0));
+            g.position = [0.5, 64.0, 0.5];
+            g.first_good = g.position;
+            g.last_reported = (g.position, [0.0, 0.0]);
+        });
+        hub.entity_colliders = vec![Aabb::new(
+            Vec3::new(-1.5, 60.0, -1.5),
+            Vec3::new(2.5, 64.0, 2.5),
+        )];
+        assert_eq!(
+            play(&mut hub, ctx, 200, hover),
+            None,
+            "standing on the ghast past the floating allowance"
+        );
+        assert!(!hub.guests[0].client_is_floating);
+    });
 }
 
 #[test]

@@ -35,6 +35,18 @@ pub(super) fn input_keys(flags: u8) -> Keys {
     }
 }
 
+/// `handleMoveVehicle`'s floating inputs for a mount: its own gravity
+/// (`getMaximumFlyingTicks(vehicle)`; none while it has no gravity) and
+/// whether it never floats: a mount with no gravity, and a flying mount,
+/// whose `travelFlying` has no gravity either (a happy ghast, ridden or
+/// standing still in the air).
+fn mount_floating(gravity: f64, no_gravity: bool, flying: bool) -> (f64, bool) {
+    (
+        if no_gravity { 0.0 } else { gravity },
+        no_gravity || flying,
+    )
+}
+
 fn corners(b: Aabb) -> ([f64; 3], [f64; 3]) {
     let (lo, hi) = (b.min_position(), b.max_position());
     ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
@@ -642,7 +654,10 @@ impl Game<'_> {
         // around its box grown by 0.0625 and stretched 0.55 down (water holds a boat up). A flying or
         // no-gravity mount, and a server that allows flight, never float.
         let (gravity, no_gravity) = match mount {
-            Some(i) => (0.08, self.mobs[i].no_gravity),
+            Some(i) => {
+                let m = &self.mobs[i];
+                mount_floating(m.kind.gravity, m.no_gravity, m.kind.flags.flying)
+            }
             None => (0.04, false),
         };
         let around = moved_box
@@ -873,7 +888,7 @@ fn contains_invalid_values([x, y, z]: [f64; 3], yaw: f32, pitch: f32) -> bool {
 
 #[cfg(test)]
 mod controller_tests {
-    use super::{ridden_known_movement, vehicle_driver};
+    use super::{mount_floating, ridden_known_movement, vehicle_driver};
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
     use horizon_client::chunk::Chunk;
     use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
@@ -1096,6 +1111,31 @@ mod controller_tests {
         assert!(
             (seen.x - 0.3).abs() < 1.0e-9 && seen.y == 0.0 && seen.z == 0.0,
             "the second passenger takes the controlling rider's client move: {seen:?}"
+        );
+    }
+
+    /// `handleMoveVehicle`'s floating inputs (`clientVehicleIsFloating` and
+    /// `getMaximumFlyingTicks(vehicle)`): a flying mount (a happy ghast, whose
+    /// `travelFlying` has no gravity) never floats its rider, however level the
+    /// flight and however much air is around it, and a mount takes the allowance
+    /// of its own gravity, not a horse's 80 ticks — a gravity-less mount is never
+    /// kicked for flying. A horse keeps the allowance it always had.
+    #[test]
+    fn a_happy_ghast_never_floats_its_rider() {
+        assert_eq!(
+            mount_floating(0.08, false, true),
+            (0.08, true),
+            "a flying mount (a happy ghast) hovers by nature: its rider is never floating"
+        );
+        assert_eq!(
+            mount_floating(0.08, false, false),
+            (0.08, false),
+            "a horse floats past 80 level ticks, as it always did"
+        );
+        assert_eq!(
+            mount_floating(0.08, true, false),
+            (0.0, true),
+            "a mount with no gravity has no finite allowance and never floats"
         );
     }
 

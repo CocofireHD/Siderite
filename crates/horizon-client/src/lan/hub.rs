@@ -4911,8 +4911,10 @@ impl Hub {
             }
         }
         // clientIsFloating, from the move that is accepted: no upward-or-level
-        // step onto something, nothing but air around the body, and nothing
-        // that lets the player hover (the server's allow-flight, mayfly,
+        // step onto something, nothing but air around the body, nothing under
+        // the body to rest on (a held-still happy ghast, a boat, a shulker:
+        // standing still on one never came down onto anything this move), and
+        // nothing that lets the player hover (the server's allow-flight, mayfly,
         // levitation, gliding, riptide). A move whose ground claim the anticheat dropped never counts:
         // a false claim ends in the anticheat's own kick, logged and told to the operators, or not at all.
         // One it dropped again without a flag (standing still where one was dropped) counts.
@@ -4931,6 +4933,7 @@ impl Hub {
                     .as_ref()
                     .is_some_and(|m| m.auto_spin_attack_ticks > 0)
                 && self.no_blocks_around(i, to, ctx.world)
+                && !self.supported(i, to, ctx)
         };
         // Nor does one made where the client can't fall yet (`hover_excused`): it hovers until its
         // level loads or the chunk comes, and floats once the server's deadline passes.
