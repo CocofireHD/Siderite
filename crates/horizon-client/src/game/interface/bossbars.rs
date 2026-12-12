@@ -6,7 +6,6 @@ use super::{
 use horizon_client::{
     boss_overlay,
     bossbar::{self, BossBars},
-    clock::{mspt_color, ping_color, tps_color},
     command::{Arg, Context},
     mobs::Species,
     save,
@@ -14,14 +13,9 @@ use horizon_client::{
     scoreboard_cmd::format_list,
     text::Text,
 };
-use horizon_core::{
-    identifier::Identifier, java_hash_map::JavaHashMap, java_number::format_fixed, nbt::Tag,
-};
+use horizon_core::{identifier::Identifier, java_hash_map::JavaHashMap, nbt::Tag};
 use horizon_protocol::packets::play::{self, BossAction, Clientbound as C};
-use std::{
-    collections::{HashMap, HashSet},
-    time::{Duration, Instant},
-};
+use std::collections::{HashMap, HashSet};
 
 #[derive(Default)]
 pub(super) struct BossState {
@@ -33,14 +27,6 @@ pub(super) struct BossState {
     sent: HashMap<u128, HashMap<u128, Offer>>,
     /// The last custom name of the fight dragon.
     dragon_name: Option<Tag>,
-    /// Viewers (by UUID) with their `/tpsbar` on, this session only: not
-    /// saved with the world, and pruned when the viewer leaves.
-    tps_bar: HashSet<u128>,
-    /// The TPS offers last computed per viewer, refreshed at most once a
-    /// second (`refresh_tps_offers`).
-    tps_offers: HashMap<u128, Offer>,
-    /// When the TPS offers were last recomputed.
-    tps_refreshed: Option<Instant>,
 }
 
 impl BossState {
@@ -54,18 +40,6 @@ impl BossState {
     ) -> Option<(f32, i32, i32, bool, bool, bool)> {
         let o = self.sent.get(&viewer)?.get(&bar)?;
         Some((o.progress, o.color, o.overlay, o.darken, o.music, o.fog))
-    }
-
-    /// Toggle one viewer's `/tpsbar` (`/tpsbar`): true when it is now on.
-    /// Turning it off drops the cached offer, so the next publish removes
-    /// the bar instead of re-sending the stale one.
-    pub(in crate::game) fn toggle_tps_bar(&mut self, uuid: u128) -> bool {
-        if self.tps_bar.remove(&uuid) {
-            self.tps_offers.remove(&uuid);
-            false
-        } else {
-            self.tps_bar.insert(uuid)
-        }
     }
 
     pub(super) fn add_bar(&mut self, id: &str, name: Comp) -> bool {
@@ -522,12 +496,11 @@ impl Game<'_> {
 
     // ---- ServerBossEvent delivery ------------------------------------------------
 
-    /// Mirrors the five boss-bar sources checked in [`Self::boss_events_for`]:
+    /// Mirrors the four boss-bar sources checked in [`Self::boss_events_for`]:
     /// custom `/bossbar`s, dimensions with an Ender Dragon fight, active Overworld raids,
-    /// live Wither mobs, and viewers who turned their `/tpsbar` on.
+    /// and live Wither mobs.
     fn has_boss_bar_sources(&self) -> bool {
         !self.bosses.bars.bars.is_empty()
-            || !self.bosses.tps_bar.is_empty()
             || self.dimension_type().has_ender_dragon_fight
             || (self.dim == Dim::Overworld && !self.raiding.raids.map.is_empty())
             || self
@@ -552,13 +525,6 @@ impl Game<'_> {
         let viewers = self.boss_viewers();
         let live: HashSet<u128> = viewers.iter().map(|v| v.uuid).collect();
         self.bosses.sent.retain(|id, _| live.contains(id));
-        // A TPS bar goes away with its viewer: a reconnect starts with it off.
-        self.bosses.tps_bar.retain(|uuid| live.contains(uuid));
-        let tps_on = self.bosses.tps_bar.clone();
-        self.bosses
-            .tps_offers
-            .retain(|uuid, _| tps_on.contains(uuid));
-        self.refresh_tps_offers(&viewers);
         let mut packets = Vec::new();
         for viewer in &viewers {
             let desired = self.boss_events_for(viewer);
@@ -579,34 +545,6 @@ impl Game<'_> {
         for (conn, packet) in &packets {
             host.hub.send_to(*conn, packet);
         }
-    }
-    /// Recompute the TPS bars' offers, at most once a second (a viewer who
-    /// just turned theirs on gets one now). Publishing runs every tick;
-    /// the diff in `diff_boss_events` then sends only real changes.
-    fn refresh_tps_offers(&mut self, viewers: &[Viewer]) {
-        if self.bosses.tps_bar.is_empty() {
-            return;
-        }
-        let due = self
-            .bosses
-            .tps_refreshed
-            .is_none_or(|at| at.elapsed() >= Duration::from_secs(1));
-        let missing = viewers.iter().any(|v| {
-            self.bosses.tps_bar.contains(&v.uuid) && !self.bosses.tps_offers.contains_key(&v.uuid)
-        });
-        if !due && !missing {
-            return;
-        }
-        let budget_ms = self.clock.tick_duration().as_secs_f64() * 1_000.0;
-        let average_ms = self.clock.average_nanos() as f64 / 1_000_000.0;
-        let tps = self.clock.tps_averages()[0];
-        for viewer in viewers {
-            if self.bosses.tps_bar.contains(&viewer.uuid) {
-                let offer = tps_offer(tps, average_ms, budget_ms, viewer.ping);
-                self.bosses.tps_offers.insert(viewer.uuid, offer);
-            }
-        }
-        self.bosses.tps_refreshed = Some(Instant::now());
     }
     /// `EnderDragonFight.updateDragon`: the fight's dragon's custom name
     /// becomes the bar's, and stays after the name is removed.
@@ -648,7 +586,6 @@ impl Game<'_> {
                 local: true,
                 conn: None,
                 view_chunks: self.settings.render_distance,
-                ping: 0,
             });
         }
         if let Some(host) = &self.lan {
@@ -670,7 +607,6 @@ impl Game<'_> {
                     local: false,
                     conn: Some(g.conn),
                     view_chunks: g.view_distance,
-                    ping: g.latency.load(std::sync::atomic::Ordering::Relaxed),
                 });
             }
         }
@@ -695,11 +631,6 @@ impl Game<'_> {
                 fog: b.fog,
                 scope: Scope::Global,
             });
-        }
-        if let Some(offer) = self.bosses.tps_offers.get(&viewer.uuid)
-            && self.bosses.tps_bar.contains(&viewer.uuid)
-        {
-            out.push(offer.clone());
         }
         if viewer.here
             && let Some(progress) = self.dragon_boss_progress(viewer.at, viewer.alive)
@@ -846,40 +777,6 @@ impl Game<'_> {
 fn translate_tag(key: &str) -> Tag {
     Tag::compound([("translate", Tag::String(key.into()))])
 }
-/// One viewer's `/tpsbar` offer: the title carries the 1-minute TPS, the
-/// MSPT average and the viewer's ping, each coloured by its health; the
-/// fill is the headroom left in the tick budget (the bar reads full while
-/// ticks are cheap, empty once they fill it), and the colour the TPS tier.
-fn tps_offer(tps: f64, average_ms: f64, budget_ms: f64, ping_ms: i32) -> Offer {
-    let name = Text::translate(
-        "horizon.tpsbar.title",
-        &[
-            Text::colored(format_fixed(tps, 2), tps_color(tps)),
-            Text::colored(
-                format!("{} ms", format_fixed(average_ms, 2)),
-                mspt_color(average_ms, budget_ms),
-            ),
-            Text::colored(format!("{ping_ms} ms"), ping_color(ping_ms)),
-        ],
-    );
-    Offer {
-        id: bossbar::stable_uuid("horizon:tpsbar"),
-        name: json_to_tag(&name.component()),
-        progress: (1.0 - average_ms / budget_ms.max(1e-9)).clamp(0.0, 1.0) as f32,
-        color: color_index(if tps >= 19.0 {
-            "green"
-        } else if tps >= 15.0 {
-            "yellow"
-        } else {
-            "red"
-        }),
-        overlay: 0,
-        darken: false,
-        music: false,
-        fog: false,
-        scope: Scope::Global,
-    }
-}
 fn color_index(color: &str) -> i32 {
     bossbar::COLORS
         .iter()
@@ -907,11 +804,8 @@ struct Viewer {
     local: bool,
     conn: Option<u32>,
     view_chunks: i32,
-    /// The viewer's measured ping (0 for the player in place).
-    ping: i32,
 }
 /// A boss event as one viewer should see it, and as it was last sent.
-#[derive(Clone)]
 struct Offer {
     id: u128,
     name: Tag,
@@ -1048,8 +942,7 @@ pub(super) mod audience_tests {
         use horizon_core::geometry::Vec3;
 
         super::super::native_entity_refs::tests::with_game(|game| {
-            game.player =
-                Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
             game.load_bossbars();
             assert!(!game.has_boss_bar_sources());
             assert!(game.bosses.sent.is_empty());
@@ -1064,7 +957,12 @@ pub(super) mod audience_tests {
                 .push(ints);
             game.publish_boss_bars();
             assert!(!game.bosses.sent.is_empty());
-            assert!(!game.boss_overlay.bars(boss_overlay::now_millis()).is_empty());
+            assert!(
+                !game
+                    .boss_overlay
+                    .bars(boss_overlay::now_millis())
+                    .is_empty()
+            );
 
             game.bosses.remove_bar("test:skip_reset");
             game.publish_boss_bars();
@@ -1073,7 +971,11 @@ pub(super) mod audience_tests {
                 game.bosses.sent.is_empty(),
                 "empty viewer maps must be pruned so publish_boss_bars can skip again"
             );
-            assert!(game.boss_overlay.bars(boss_overlay::now_millis()).is_empty());
+            assert!(
+                game.boss_overlay
+                    .bars(boss_overlay::now_millis())
+                    .is_empty()
+            );
         });
     }
 }

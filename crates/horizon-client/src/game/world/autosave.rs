@@ -64,8 +64,21 @@ impl Game<'_> {
         self.sync_level();
         // Level::write can synchronously replace the integrated owner file.
         let _ = self.finish_player_autosaves(true);
-        let stored_owner = self.store_owner();
-        if self.keep_owner_files {
+        // A stop's player phase saved the owner before the world, or could not
+        // (`save_leaving_guests`): level.dat keeps that, and no player file follows it. An
+        // owner a panic displaced is unplaced, which `store_owner` skips, and `keep_owner_files`
+        // keeps their files.
+        let owner_saved = self
+            .lan
+            .as_ref()
+            .and_then(|host| host.owner.as_ref())
+            .is_some_and(|o| self.stop_save(o.uuid) != super::lan::StopSave::Unsaved);
+        let stored_owner = if owner_saved {
+            None
+        } else {
+            self.store_owner()
+        };
+        if self.keep_owner_files || owner_saved {
             // Crash teardown: `sync_level` filled the player from whatever is in place, not
             // from the owner's last consistent state.
             self.level.write_keeping_player(&self.world_root)?;
@@ -85,12 +98,21 @@ impl Game<'_> {
         // their own file (`PlayerDataStorage.save`); the owner is also in the
         // file level.dat names, which is the one it loads from
         // (`playerdata::load_owner`).
+        // A stop saved its players before the world and writes none after it.
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
+            && self.stop_players.is_none()
             && let Some(host) = self.lan.as_mut()
         {
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
-            host.hub.guests.update_all(|g| {
+            use horizon_core::provenance::{Pass, Place};
+            let tick = host.hub.ticks;
+            let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+            let (guests, mut provenance) = host.hub.provenance_parts();
+            // With provenance the files are written to the disk all at once below, and each seal
+            // observed once its file is there: the same view, in the same tick.
+            let mut sealed = Vec::new();
+            guests.update_all(|g| {
                 if g.placed {
                     // Read-only fixture input, correlated with the real save receipt.
                     // Keep this identical on the untouched/fixed selector builds.
@@ -103,9 +125,27 @@ impl Game<'_> {
                                 "progress":g.advancements.to_json(&self.adv.tree, horizon_world::DATA_VERSION)})
                         );
                     }
-                    self.player_autosaves.enqueue(g, &self.world_root);
+                    if let Some(provenance) = provenance.as_deref_mut() {
+                        let mut view = provenance.census_view(&max_stack);
+                        view.player(g, true, false);
+                        view.saved_vehicle(g);
+                        sealed.push((g.conn, view.finish()));
+                    } else {
+                        self.player_autosaves.enqueue(g, &self.world_root);
+                    }
                 }
             });
+            if let Some(provenance) = provenance {
+                let players: Vec<_> = (sealed.into_iter())
+                    .filter_map(|(conn, held)| {
+                        guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
+                    })
+                    .collect();
+                self.player_autosaves
+                    .save_disk_sealed(players, &self.world_root, |player, held| {
+                        provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
+                    });
+            }
         }
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
             && let Some(host) = self.lan.as_ref()
@@ -147,12 +187,52 @@ impl Game<'_> {
         self.save_game_metadata()?;
         let _ = self.finish_player_autosaves(wait);
         self.native_world_saved(wait);
+        if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+            sink.flush(horizon_core::provenance::Flush::Save);
+        }
         if dedicated {
             dedicated::events::record_server("saved", serde_json::json!({}));
         }
         Ok(())
     }
+
+    /// One bounded pass of the autosave: [`AUTOSAVE_PASS_CHUNKS`] modified
+    /// chunks a tick, the drain running on the ticks that follow while
+    /// `ticks_until_autosave` stays at zero. The drain's last pass sweeps every
+    /// resident chunk's entities and then takes the parked levels, the
+    /// metadata and the players' autosaves, as one autosave always did.
+    /// Vanilla queues its own autosave to the IO workers and never holds a
+    /// tick for it; this keeps the tick's own work bounded instead, so a big
+    /// world saving under load costs milliseconds a tick rather than one
+    /// long stall.
+    pub(super) fn save_game_pass(&mut self) -> Result<bool> {
+        if self.remote.is_some() {
+            return Ok(true);
+        }
+        self.admit_level_save()?;
+        let first = self.ticks_until_autosave == 0;
+        if first && self.is_dedicated_server() {
+            dedicated::events::record_server("saving", serde_json::json!({}));
+        }
+        if self.save_level_capped(AUTOSAVE_PASS_CHUNKS)? {
+            return Ok(false);
+        }
+        self.save_parked_levels(false)?;
+        self.save_game_metadata()?;
+        let _ = self.finish_player_autosaves(false);
+        self.native_world_saved(false);
+        if self.is_dedicated_server() {
+            dedicated::events::record_server("saved", serde_json::json!({}));
+        }
+        Ok(true)
+    }
 }
+
+/// How many modified chunks one autosave pass hands to the region writer. A
+/// hundred players exploring leave tens of thousands modified: at this cap the
+/// first pass holds its tick for tens of milliseconds and the drain finishes
+/// over the next ticks, while the uncapped save held one for the whole set.
+const AUTOSAVE_PASS_CHUNKS: usize = 2048;
 
 impl Game<'_> {
     pub(super) fn admit_level_save(&self) -> Result<()> {

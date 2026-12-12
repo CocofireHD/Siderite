@@ -22,6 +22,7 @@ const CUSTOM_DATA: &str = "minecraft:custom_data";
 /// `minecraft:custom_data` (which vanilla loads as is).
 fn loot_item(s: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(s.item.as_str()),
         count: s.count.max(0) as u32,
         damage: s.damage.max(0) as u32,
@@ -80,7 +81,7 @@ pub fn loot_item_with_components(s: &horizon_world::loot::LootStack) -> ItemStac
 
 /// The exploration map search an item still waits for, removed from it.
 pub fn take_pending_map(item: &mut ItemStack) -> Option<horizon_world::loot::ExplorationMap> {
-    let data = item.extra.as_deref_mut()?;
+    let data = item.extra.as_mut().map(std::sync::Arc::make_mut)?;
     let i = data
         .other
         .iter()
@@ -176,6 +177,7 @@ fn loot_key(root: &Path, overlay: &horizon_world::loot::PackOverlay) -> u64 {
     let mut hasher = DefaultHasher::new();
     root.hash(&mut hasher);
     overlay.files.hash(&mut hasher);
+    overlay.hidden.hash(&mut hasher);
     overlay.conditions.hash(&mut hasher);
     hasher.finish()
 }
@@ -185,6 +187,7 @@ fn load_loot(
     overlay: &horizon_world::loot::PackOverlay,
     defaults: &ItemDefaults,
 ) -> LoadedLoot {
+    let _step = crate::spans::startup::step("loot.data");
     let data = match LootData::load(root, overlay, defaults) {
         Ok(data) => Some(Arc::new(data)),
         Err(e) => {
@@ -318,10 +321,10 @@ pub fn block_entities(
     chunk: &ProtoChunk,
 ) -> (
     Vec<((i32, i32, i32), BlockEntity)>,
-    std::collections::HashMap<(i32, i32, i32), crate::save::PendingContainerLoot>,
+    crate::fast_hash::FxHashMap<(i32, i32, i32), crate::save::PendingContainerLoot>,
 ) {
     let mut out = Vec::new();
-    let mut pending = std::collections::HashMap::new();
+    let mut pending = crate::fast_hash::FxHashMap::default();
     for (pos, nbt) in &chunk.block_entities {
         let [x, y, z] = *pos;
         let Some(entity) = generated_block_entity(chunk.block_name(x, y, z), nbt) else {
@@ -587,9 +590,23 @@ mod tests {
                 ("pattern", Tag::String("minecraft:triangle_bottom".into())),
             ]),
         ]);
+        // A pillager outpost's banner also stores its ominous name and rarity.
         let nbt = Tag::compound([
             ("id", Tag::String("minecraft:banner".into())),
             ("patterns", patterns),
+            (
+                "components",
+                Tag::compound([
+                    (
+                        "minecraft:item_name",
+                        Tag::compound([(
+                            "translate",
+                            Tag::String("block.minecraft.ominous_banner".into()),
+                        )]),
+                    ),
+                    ("minecraft:rarity", Tag::String("uncommon".into())),
+                ]),
+            ),
         ]);
         let Tag::Compound(nbt) = nbt else {
             unreachable!()
@@ -609,6 +626,18 @@ mod tests {
             Some("minecraft:triangle_bottom")
         );
         assert_eq!(&*banner.layers[0].color, "black");
+        // The template's saved components ride along, as they do in a chunk.
+        assert_eq!(
+            banner.components.get(&"minecraft:item_name".into()),
+            Some(&Tag::compound([(
+                "translate",
+                Tag::String("block.minecraft.ominous_banner".into())
+            )]))
+        );
+        assert_eq!(
+            banner.components.get(&"minecraft:rarity".into()),
+            Some(&Tag::String("uncommon".into()))
+        );
         // A banner the template saved without patterns stays bare.
         let Some(BlockEntity::Banner(bare)) =
             generated_block_entity("minecraft:white_banner", &Compound::new())

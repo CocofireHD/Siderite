@@ -1,15 +1,18 @@
 # Changelog
 
-## 0.1.1 - 2026-12-12
+## Unreleased
 
-- Automatic updates: at startup (and then every 6 hours) the server checks for a newer signed
-  release and, while `updates.auto_download` is on in `server.toml` (the default), downloads it,
-  backs up the world and restarts the game on it as soon as no players are online, going back to
-  the old release by itself if the new game doesn't come up. Set it to `false` to only be told.
-  Update downloads come from the upstream horizon-rust/horizon releases.
-- Purpur-style `/tps` and `/tpsbar` on every server kind (integrated, LAN host, dedicated).
-- A thrown ender pearl now holds its chunk while its owner is online.
-- A hoglin sinks through lava instead of bobbing at its surface.
+- Core synced with the upstream fixes of 2026-12-01..11 (the 30 Nov snapshot this fork was
+  trimmed from): the December security caps (saved NBT and `.dat` reads, wire-count
+  preallocation, the control socket), RCON password and `server.toml` handling, save and
+  chunk-codec fixes, and the gameplay parity fixes for mobs, blocks, projectiles, commands,
+  brewing and world generation between those dates, tests included. Siderite's trimming
+  (server-only workspace, packaging, docs) and its Breach fix are kept; the upstream
+  launcher, benchmarks and org workflows stay out.
+- Fixed #3: a potion saved with the potion's name as its item id (`minecraft:healing`, no
+  such item) made the client refuse the login inventory packet. Such a stack now saves,
+  loads and sends as `minecraft:potion` with that potion as its contents, so a playerdata
+  file already carrying one heals on load instead of locking its owner out.
 
 ## 0.1.0 - 2026-12-07
 

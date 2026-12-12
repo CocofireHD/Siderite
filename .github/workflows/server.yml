@@ -7,13 +7,13 @@ jobs:
   build:
     runs-on: ubuntu-latest
     steps:
-      - uses: actions/checkout@v7
+      - uses: actions/checkout@v4
       - uses: dtolnay/rust-toolchain@stable
       - uses: Swatinem/rust-cache@v2
       - name: Build the server, the headless engine and the preparer
         run: |
           cargo build --release -p horizon-server
-          cargo build --release -p horizon-game --no-default-features --bin horizon-client
+          cargo build --release -p horizon-game --no-default-features --features upstream-parallel-mobs --bin horizon-client
           cargo build --release -p horizon-prepare
       - name: Server CLI answers
         run: ./target/release/horizon-server --help
@@ -24,7 +24,7 @@ jobs:
           cp target/release/horizon-client dist/horizon-engine
           cp target/release/horizon-prepare dist/
           tar -czf siderite-server-linux-x86_64.tar.gz -C dist horizon-server horizon-engine
-      - uses: actions/upload-artifact@v7
+      - uses: actions/upload-artifact@v4
         with:
           name: siderite-linux-x86_64
           path: |

@@ -92,7 +92,7 @@ online_mode = true
 
 [engine]
 low_memory = false
-parallel_tick = false
+parallel_tick = true
 
 [backups]
 every = "6h"

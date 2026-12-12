@@ -48,7 +48,7 @@
           "max_hold_seconds": 60,
           "stop_wait_seconds": 10
         },
-        "updates": {"auto_download": true, "keep": 1},
+        "updates": {"keep": 1},
         "world": {
           "difficulty": "easy",
           "game_mode": "survival",

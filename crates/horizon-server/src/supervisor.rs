@@ -611,28 +611,8 @@ fn up(shared: &Shared) -> bool {
     state.phase == Phase::Running && state.engine_pid.is_some()
 }
 
-/// Whether a check that found `available` should download it by itself: `updates.auto_download`
-/// is on, there is a newer release, and automatic downloading it didn't already fail in this run
-/// (the supervisor would only roll back and try again).
-fn should_auto_download(
-    auto_download: bool,
-    available: Option<&str>,
-    failed: Option<&str>,
-) -> Option<String> {
-    available
-        .filter(|_| auto_download)
-        .filter(|tag| failed != Some(tag))
-        .map(str::to_owned)
-}
-
-/// Looks for a newer release at startup and then every 6 hours (installed servers only;
-/// `HORIZON_NO_UPDATE_CHECK=1` turns the check off). It says so in the log and `status`; while
-/// `updates.auto_download` is on (read fresh at every check, so `config set` needs no restart) it
-/// also installs it by itself, through the same path as the panel's Update button: the newest
-/// release is downloaded and checked, the world backed up, the game restarted on it once
-/// no-one is online (a manual update restarts at once) and, if it
-/// doesn't come up, the supervisor goes back by itself. A release whose automatic update failed
-/// in this run is not retried in it.
+/// Looks for a newer release a minute after the start and then every 6 hours (installed servers only;
+/// `HORIZON_NO_UPDATE_CHECK=1` turns it off). It only tells: updating stays the owner's choice.
 fn check_updates(shared: Arc<Shared>) {
     let Some(install) = shared.install.clone() else {
         return;
@@ -643,26 +623,11 @@ fn check_updates(shared: Arc<Shared>) {
     let _ = thread::Builder::new()
         .name("update-check".into())
         .spawn(move || {
-            let mut failed_auto: Option<String> = None;
+            thread::sleep(Duration::from_secs(60));
             loop {
-                note(&shared, "INFO", "Checking for a newer Horizon release...");
-                let auto_download = match Config::load(&shared.dir) {
-                    Ok(config) => config.updates.auto_download,
-                    Err(e) => {
-                        note(
-                            &shared,
-                            "WARN",
-                            &format!(
-                                "Couldn't read server.toml for the update check ({e}): \
-                                 not downloading automatically"
-                            ),
-                        );
-                        false
-                    }
-                };
-                if let (Ok(release), Some(current)) = (update::release(None), install.current()) {
+                if let (Ok(release), Some(current)) = (update::release(&install, None), install.current()) {
                     let newer = update::update_available(&release.tag, &current)
-                        .then_some(release.tag.clone());
+                        .then_some(release.tag);
                     let told = shared.update.lock().unwrap().available.clone();
                     if let Some(tag) = newer.as_ref().filter(|t| told.as_ref() != Some(*t)) {
                         note(
@@ -674,42 +639,7 @@ fn check_updates(shared: Arc<Shared>) {
                             ),
                         );
                     }
-                    shared.update.lock().unwrap().available = newer.clone();
-                    if let Some(tag) = should_auto_download(
-                        auto_download,
-                        newer.as_deref(),
-                        failed_auto.as_deref(),
-                    ) {
-                        note(
-                            &shared,
-                            "INFO",
-                            &format!(
-                                "updates.auto_download is on: downloading Horizon {tag} ({}) and \
-                                 restarting the game on it as soon as no-one is online (the world is backed up first)",
-                                release.asset
-                            ),
-                        );
-                        let before = shared.update.lock().unwrap().finished;
-                        match shared.start_auto_update(api::UPDATE_TIMEOUT) {
-                            Ok(()) => {
-                                // Until this update settles: a failed one is not retried in this run.
-                                while shared.update.lock().unwrap().finished == before
-                                    && !shared.shutdown.load(Ordering::SeqCst)
-                                {
-                                    thread::sleep(Duration::from_secs(1));
-                                }
-                                let update = shared.update.lock().unwrap();
-                                if update.finished > before && !update.ok {
-                                    failed_auto = Some(tag);
-                                }
-                            }
-                            Err(e) => note(
-                                &shared,
-                                "WARN",
-                                &format!("Automatic update to {tag} was not started: {e}"),
-                            ),
-                        }
-                    }
+                    shared.update.lock().unwrap().available = newer;
                 }
                 thread::sleep(Duration::from_secs(6 * 3600));
             }
@@ -1778,21 +1708,6 @@ mod tests {
         assert!(matches!(run("exit 0").0, Exit::Stopped));
         assert!(matches!(run("exit 1").0, Exit::Crashed(_)));
         let _ = std::fs::remove_dir_all(&dir);
-    }
-
-    #[test]
-    fn automatic_download_follows_the_setting_and_skips_failed_releases() {
-        assert_eq!(
-            should_auto_download(true, Some("v2"), None).as_deref(),
-            Some("v2")
-        );
-        assert_eq!(should_auto_download(false, Some("v2"), None), None);
-        assert_eq!(should_auto_download(true, None, None), None);
-        assert_eq!(should_auto_download(true, Some("v2"), Some("v2")), None);
-        assert_eq!(
-            should_auto_download(true, Some("v3"), Some("v2")).as_deref(),
-            Some("v3")
-        );
     }
 
     #[test]

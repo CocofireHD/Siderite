@@ -49,7 +49,7 @@ pub struct CommandTree {
 
 /// Extend mod commands with game-session tooling, never vanilla's parity tree.
 pub(super) fn with_session_tools(extra: &Value) -> Value {
-    use crate::command::vanilla::{MODPROFILE_ACTIONS, MODPROFILE_PERMISSION, TPS_PERMISSION};
+    use crate::command::vanilla::{MODPROFILE_ACTIONS, MODPROFILE_PERMISSION};
     let children: serde_json::Map<_, _> = MODPROFILE_ACTIONS
         .into_iter()
         .map(|(name, _)| {
@@ -64,22 +64,39 @@ pub(super) fn with_session_tools(extra: &Value) -> Value {
         "type":"literal", "permissions":{"permission":{"level":MODPROFILE_PERMISSION.1}},
         "children": children
     });
-    // Always on (Purpur's pair, as in the session dispatcher): `/tps` at
-    // `/tick`'s level (admins), `/tpsbar` for everyone with its targets
-    // runnable only at that level (`execution_level` keeps the node).
-    root["children"]["tps"] = serde_json::json!({
-        "type":"literal", "executable":true,
-        "permissions":{"type":"require", "permission":{"level":"admins"}}
-    });
-    root["children"]["tpsbar"] = serde_json::json!({
-        "type":"literal", "executable":true,
-        "children": {"targets": {
-            "type": "argument", "parser": "minecraft:entity",
-            "properties": {"amount": "multiple", "type": "players"},
-            "executable": true, "execution_level": TPS_PERMISSION
-        }}
-    });
     root
+}
+
+/// Advertise forensic tools only when the server has a provenance sink.
+pub(super) fn with_provenance_tools(extra: &mut Value, level: u8, quarantine: bool) {
+    extra["children"]["antidupe"] = serde_json::json!({
+        "type": "literal",
+        "permissions": {"permission": {"level": level}},
+        "children": {
+            "status": {"type": "literal", "executable": true},
+            "trace": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:string",
+                       "properties": {"type": "word"}, "executable": true}
+            }},
+            "quarantine": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:string",
+                       "properties": {"type": "word"}, "executable": true}
+            }},
+            "release": {"type": "literal", "children": {
+                "id": {"type": "argument", "parser": "brigadier:string",
+                       "properties": {"type": "word"}, "executable": true}
+            }},
+            "alerts": {"type": "literal", "executable": true, "children": {
+                "limit": {"type": "argument", "parser": "brigadier:integer",
+                          "properties": {"min": 1}, "executable": true}
+            }}
+        }
+    });
+    if !quarantine && let Some(children) = extra["children"]["antidupe"]["children"].as_object_mut()
+    {
+        children.remove("quarantine");
+        children.remove("release");
+    }
 }
 
 /// A node of the filtered tree.
@@ -96,7 +113,11 @@ struct Node {
 
 /// PermissionLevel names in the report's requirements.
 fn required_level(node: &Value) -> u8 {
-    match node["permissions"]["permission"]["level"].as_str() {
+    let permission = &node["permissions"]["permission"]["level"];
+    if let Some(level) = permission.as_u64() {
+        return u8::try_from(level).unwrap_or(u8::MAX);
+    }
+    match permission.as_str() {
         Some("moderators") => 1,
         Some("gamemasters") => 2,
         Some("admins") => 3,
@@ -208,7 +229,15 @@ impl CommandTree {
             root.get_mut("children").and_then(Value::as_object_mut),
             extra.get("children").and_then(Value::as_object),
         ) {
-            children.retain(|name, _| !mods.contains_key(name));
+            // A vanilla root of a mod's name is the mod's now, and so are vanilla's aliases of it
+            // (`tp` for `teleport`): the server's dispatcher drops both (`remove_roots`).
+            children.retain(|name, node| {
+                let alias_of = node
+                    .get("redirect")
+                    .and_then(|path| path.get(0))
+                    .and_then(Value::as_str);
+                !mods.contains_key(name) && !alias_of.is_some_and(|root| mods.contains_key(root))
+            });
         }
         for root in [&root, extra, &horizon] {
             fill(
@@ -478,27 +507,6 @@ mod tests {
     }
 
     #[test]
-    fn tps_commands_are_always_in_the_network_tree() {
-        let report: Value = serde_json::json!({"type":"root","children":{}});
-        let tree = CommandTree { root: report };
-        let builtin = Builtin::default();
-        let tools = with_session_tools(&serde_json::json!({"type":"root","children":{}}));
-        // A player sees only their own toggle; an admin (level 3, `/tick`'s)
-        // also sees `/tps` and a runnable targets argument.
-        let player = tree.packet_with(0, false, &builtin, &tools);
-        let targets = player.nodes.iter().find(|n| n.name == "targets").unwrap();
-        let bar = player.nodes.iter().find(|n| n.name == "tpsbar").unwrap();
-        assert!(bar.executable, "the bare toggle runs for everyone");
-        assert!(!targets.executable, "naming players needs the permission");
-        assert!(player.nodes.iter().all(|n| n.name != "tps"));
-        let admin = tree.packet_with(3, false, &builtin, &tools);
-        let tps = admin.nodes.iter().find(|n| n.name == "tps").unwrap();
-        assert!(tps.executable && tps.restricted);
-        let targets = admin.nodes.iter().find(|n| n.name == "targets").unwrap();
-        assert!(targets.executable);
-    }
-
-    #[test]
     fn integer_bounds_and_entity_flags() {
         let p: Value = serde_json::from_str(r#"{"min": 1, "max": 1000}"#).unwrap();
         assert_eq!(
@@ -544,6 +552,33 @@ mod tests {
         let alone = tree.packet_with(4, true, &builtin, &Value::Null);
         let stop = alone.nodes.iter().find(|n| n.name == "stop").unwrap();
         assert!(stop.executable, "without a mod's root vanilla's is sent");
+    }
+
+    /// A vanilla alias of a root a mod took over goes with it: the client is sent the mod's
+    /// `teleport` and no `tp`, which the server's dispatcher no longer has either.
+    #[test]
+    fn a_taken_roots_vanilla_alias_is_not_sent() {
+        let report: Value = serde_json::from_str(
+            r#"{"type":"root","children":{
+                "teleport":{"type":"literal","executable":true},
+                "tp":{"type":"literal","redirect":["teleport"]},
+                "tell":{"type":"literal","redirect":["me"]},
+                "me":{"type":"literal","executable":true}}}"#,
+        )
+        .unwrap();
+        let mods: Value = serde_json::from_str(
+            r#"{"type":"root","children":{
+                "teleport":{"type":"literal","children":{"far":{"type":"literal","executable":true}}}}}"#,
+        )
+        .unwrap();
+        let tree = CommandTree { root: report };
+        let packet = tree.packet_with(4, true, &Builtin::default(), &mods);
+        let names: Vec<_> = packet.nodes.iter().map(|n| n.name.as_str()).collect();
+        assert!(!names.contains(&"tp"), "{names:?}");
+        assert!(
+            names.contains(&"far") && names.contains(&"tell"),
+            "{names:?}"
+        );
     }
 
     #[test]

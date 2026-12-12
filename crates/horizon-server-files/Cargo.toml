@@ -1,6 +1,6 @@
 [package]
 name = "horizon-server-files"
-version = "0.1.1"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -19,6 +19,11 @@ getrandom = "0.3"
 # Secure chat: the services' public keys arrive base64-encoded.
 base64 = "0.22"
 ureq = { version = "2", default-features = false, features = ["tls"] }
+# `[mod_http]`: a mod's request URL is parsed the way the HTTP client parses it.
+url = "2"
+
+[dev-dependencies]
+toml = "1.1"
 
 [lints]
 workspace = true

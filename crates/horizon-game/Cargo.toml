@@ -1,6 +1,6 @@
 [package]
 name = "horizon-game"
-version = "0.1.1"
+version = "0.1.0"
 edition.workspace = true
 license.workspace = true
 rust-version.workspace = true
@@ -37,6 +37,10 @@ system-allocator = ["horizon-client/system-allocator"]
 alloc-census = ["horizon-client/alloc-census"]
 alloc-count = ["horizon-client/alloc-count"]
 windows-mimalloc = ["horizon-client/windows-mimalloc"]
+# The parallel natural-spawning lanes (docs/parallel-natural-spawning.md): with
+# [engine] parallel_tick on, the spawning pass's proposals run on helper
+# threads instead of the tick thread. Siderite's server build enables it.
+upstream-parallel-mobs = ["horizon-client/upstream-parallel-mobs"]
 windows-segment-heap = ["horizon-client/windows-segment-heap"]
 
 [build-dependencies]

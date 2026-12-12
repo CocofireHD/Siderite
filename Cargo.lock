@@ -169,7 +169,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "parking_lot",
  "percent-encoding",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
  "wl-clipboard-rs",
  "x11rb",
 ]
@@ -1151,7 +1151,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "39cab71617ae0d63f51a36d69f866391735b51691dbda63cf6f96d042b63efeb"
 dependencies = [
  "libc",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -1626,19 +1626,31 @@ dependencies = [
 
 [[package]]
 name = "horizon-addresses"
-version = "0.1.1"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-anticheat"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "serde",
  "toml",
 ]
 
 [[package]]
+name = "horizon-antidupe"
+version = "0.1.0"
+dependencies = [
+ "crc32fast",
+ "horizon-core",
+ "log",
+ "serde",
+ "sha2",
+ "toml",
+]
+
+[[package]]
 name = "horizon-assets"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "horizon-core",
@@ -1652,7 +1664,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-bench"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-system",
  "serde",
@@ -1661,7 +1673,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-bots"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-protocol",
  "serde_json",
@@ -1669,7 +1681,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-chat-filter"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-server-files",
  "serde",
@@ -1679,7 +1691,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1692,6 +1704,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -1743,6 +1756,7 @@ dependencies = [
  "serde_json",
  "sha1",
  "sha2",
+ "socket2 0.5.10",
  "tempfile",
  "toml",
  "ureq",
@@ -1755,7 +1769,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client-core"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-assets",
  "horizon-core",
@@ -1765,7 +1779,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client-gameplay"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "glam",
  "horizon-client-lib",
@@ -1777,7 +1791,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client-input"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "arboard",
  "horizon-client-core",
@@ -1785,6 +1799,7 @@ dependencies = [
  "horizon-hooks",
  "horizon-mod-api-macros",
  "horizon-theme",
+ "horizon-threads",
  "log",
  "png",
  "winit",
@@ -1792,7 +1807,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client-lib"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "bytemuck",
@@ -1807,6 +1822,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -1860,6 +1876,7 @@ dependencies = [
  "sha2",
  "shlex",
  "smallvec",
+ "socket2 0.5.10",
  "tempfile",
  "unicode-bidi",
  "ureq",
@@ -1872,7 +1889,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-client-render"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "base64",
@@ -1934,7 +1951,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-command"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-client-core",
  "horizon-core",
@@ -1945,7 +1962,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-core"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "libm",
  "serde",
@@ -1955,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-cosmetics"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "base64",
  "glam",
@@ -1963,12 +1980,13 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
+ "sha1",
  "ureq",
 ]
 
 [[package]]
 name = "horizon-dualsense"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "cpal",
  "hidapi",
@@ -1978,14 +1996,14 @@ dependencies = [
 
 [[package]]
 name = "horizon-engine-slots"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-mod-vocab",
 ]
 
 [[package]]
 name = "horizon-friends"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -2002,7 +2020,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-game"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-client",
  "horizon-core",
@@ -2018,7 +2036,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-game-discovery"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-mod-source",
  "proc-macro2",
@@ -2029,7 +2047,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-gameplay"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-assets",
  "horizon-client-core",
@@ -2050,14 +2068,14 @@ dependencies = [
 
 [[package]]
 name = "horizon-guest-stack"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "libc",
 ]
 
 [[package]]
 name = "horizon-hdr"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "ash",
  "wayland-backend",
@@ -2068,11 +2086,11 @@ dependencies = [
 
 [[package]]
 name = "horizon-hooks"
-version = "0.1.1"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-items"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-client-core",
  "horizon-core",
@@ -2086,18 +2104,18 @@ dependencies = [
 
 [[package]]
 name = "horizon-java-properties"
-version = "0.1.1"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-mcp"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "serde_json",
 ]
 
 [[package]]
 name = "horizon-mod-api"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2113,7 +2131,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-api-gen"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "heck",
  "horizon-game-discovery",
@@ -2133,7 +2151,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-api-macros"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "proc-macro2",
  "quote",
@@ -2142,8 +2160,9 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-host"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2161,7 +2180,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-package"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
@@ -2196,11 +2215,11 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-points"
-version = "0.1.1"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-mod-render"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2214,14 +2233,14 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-runtime"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-core",
 ]
 
 [[package]]
 name = "horizon-mod-source"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-mod-surface",
  "proc-macro2",
@@ -2233,7 +2252,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-surface"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "libc",
  "proc-macro2",
@@ -2245,7 +2264,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-vocab"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "glam",
@@ -2262,7 +2281,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-mod-wasm"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-client-core",
  "horizon-core",
@@ -2289,7 +2308,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-narrator"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "libloading",
  "log",
@@ -2301,7 +2320,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-optifine"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-assets",
  "horizon-core",
@@ -2313,7 +2332,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-perf"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "horizon-bench",
@@ -2327,7 +2346,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-perf-format"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "flate2",
  "prost",
@@ -2338,7 +2357,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-perf-share"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
@@ -2353,7 +2372,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-platform"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "horizon-bench",
  "horizon-core",
@@ -2372,7 +2391,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-polytone"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "log",
  "regex",
@@ -2381,7 +2400,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-prepare"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "crc32fast",
  "libc",
@@ -2393,7 +2412,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-protocol"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "aes",
  "flate2",
@@ -2414,22 +2433,25 @@ dependencies = [
 
 [[package]]
 name = "horizon-release-sign"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "base64",
+ "libc",
  "ring",
+ "serde",
+ "serde_json",
 ]
 
 [[package]]
 name = "horizon-server"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "ab_glyph",
  "base64",
  "chrono",
  "getrandom 0.3.4",
+ "horizon-addresses",
  "horizon-anticheat",
- "horizon-chat-filter",
  "horizon-mcp",
  "horizon-platform",
  "horizon-release-sign",
@@ -2451,7 +2473,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-server-files"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "base64",
  "getrandom 0.3.4",
@@ -2461,17 +2483,19 @@ dependencies = [
  "horizon-world",
  "log",
  "serde",
+ "toml",
  "ureq",
+ "url",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "horizon-server-launch"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "dunce",
  "horizon-anticheat",
- "horizon-chat-filter",
+ "horizon-antidupe",
  "horizon-core",
  "horizon-platform",
  "horizon-server-files",
@@ -2484,7 +2508,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-shader-api"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "bytemuck",
  "naga",
@@ -2498,7 +2522,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-shaders"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "half",
  "horizon-core",
@@ -2509,11 +2533,14 @@ dependencies = [
 
 [[package]]
 name = "horizon-system"
-version = "0.1.1"
+version = "0.1.0"
+dependencies = [
+ "horizon-threads",
+]
 
 [[package]]
 name = "horizon-telemetry"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "getrandom 0.3.4",
  "horizon-addresses",
@@ -2526,11 +2553,11 @@ dependencies = [
 
 [[package]]
 name = "horizon-theme"
-version = "0.1.1"
+version = "0.1.0"
 
 [[package]]
 name = "horizon-threads"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "addr2line",
  "framehop",
@@ -2546,13 +2573,14 @@ dependencies = [
 
 [[package]]
 name = "horizon-world"
-version = "0.1.1"
+version = "0.1.0"
 dependencies = [
  "cap-fs-ext",
  "cap-std",
  "flate2",
  "horizon-assets",
  "horizon-core",
+ "horizon-mod-api-macros",
  "horizon-threads",
  "indexmap",
  "libm",
@@ -3839,7 +3867,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "7d8fae84b431384b68627d0f9b3b1245fcf9f46f6c0e3dc902e9dce64edd1967"
 dependencies = [
  "libc",
- "windows-sys 0.45.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -4595,7 +4623,7 @@ dependencies = [
  "errno",
  "libc",
  "linux-raw-sys 0.12.1",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -5104,7 +5132,7 @@ dependencies = [
  "getrandom 0.4.3",
  "once_cell",
  "rustix 1.1.6",
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
@@ -6118,7 +6146,7 @@ version = "0.1.11"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "c2a7b1c03c876122aa43f3020e6c3c3ee5c05081c9a00739faf7503aeba10d22"
 dependencies = [
- "windows-sys 0.59.0",
+ "windows-sys 0.61.2",
 ]
 
 [[package]]
