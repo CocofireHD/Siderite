@@ -1055,8 +1055,10 @@ impl Game<'_> {
             self.lectern_button(key, if forward { 2 } else { 1 });
             return;
         }
+        // `PageButton.playDownSound`: `SimpleSoundInstance.forUI(BOOK_PAGE_TURN,
+        // 1.0F)`, on the UI source at 0.25 volume.
         self.audio
-            .play("minecraft:item.book.page_turn", None, 1.0, 1.0);
+            .play_ui("minecraft:item.book.page_turn", 1.0, 0.25);
     }
     fn set_lectern_powered(&mut self, key: (i32, i32, i32), powered: bool) {
         self.set_lectern_property(key, "powered", powered);
@@ -1368,25 +1370,6 @@ impl Game<'_> {
         {
             *page = (value.max(0) as usize).min(pages.len().saturating_sub(1));
         }
-    }
-    /// The server closed its lectern menu; false when none is open.
-    pub(super) fn remote_lectern_closed(&mut self) -> bool {
-        if !matches!(
-            self.book,
-            Some(BookScreen::View {
-                lectern: Some(_),
-                ..
-            })
-        ) {
-            return false;
-        }
-        if let Some(r) = self.remote.as_mut() {
-            r.menu.set(None);
-            r.set_menu_title(None);
-        }
-        self.book = None;
-        self.capture(true);
-        true
     }
     /// `LecternMenu` over the lectern at `key` (the menu engine, for the
     /// local player and LAN guests alike): its book and page.
@@ -2044,6 +2027,42 @@ mod lectern_books_tag_tests {
             lectern.book.as_ref().map(|b| &*b.item),
             Some("minecraft:book")
         );
+    }
+}
+
+#[cfg(test)]
+mod page_turn_sound_tests {
+    use super::{BookScreen, Game};
+    use crate::game::game_tests::tests::server_game;
+    use horizon_client::text::Text;
+
+    /// `PageButton.playDownSound`: `SimpleSoundInstance.forUI(BOOK_PAGE_TURN,
+    /// 1.0F)`, a relative sound on the UI source at 0.25 volume, not a Players
+    /// one at full volume.
+    #[test]
+    #[ignore = "daily"]
+    fn a_book_page_button_turns_on_the_ui_source() {
+        let mut resources = None;
+        let mut game: Game<'_> = server_game(&mut resources);
+        game.audio.engine.loaded = true;
+        game.audio.engine.registry.add_file(
+            "minecraft",
+            br#"{"item.book.page_turn": {"sounds": ["page"]}}"#,
+            &|_, _| true,
+        );
+        game.book = Some(BookScreen::View {
+            pages: vec![Text::literal("one"), Text::literal("two")],
+            page: 0,
+            lectern: None,
+        });
+        game.turn_page(true);
+        let turn = (0..=64u64)
+            .filter_map(|id| game.audio.engine.instance(id))
+            .find(|i| i.identifier == "minecraft:item.book.page_turn")
+            .expect("the page button plays the page turn");
+        assert_eq!(horizon_client::settings::SOUND_SOURCES[turn.source], "ui");
+        assert_eq!((turn.volume, turn.pitch), (0.25, 1.0));
+        assert!(turn.relative);
     }
 }
 

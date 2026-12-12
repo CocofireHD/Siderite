@@ -521,15 +521,6 @@ pub struct Items {
     pub registry_order: Vec<Arc<str>>,
     /// Block tag name (without '#') -> member block names.
     pub block_tags: HashMap<String, HashSet<String>>,
-    /// `minecraft:climbable` members copied out of `block_tags`, and
-    /// `minecraft:can_glide_through`: `LivingEntity.onClimbable` asks for
-    /// these two per mob per tick, and one set lookup beats two SipHash map
-    /// walks. Rebuilt wherever `block_tags` is replaced (`load`,
-    /// `tags_only`, `set_tags`, `with_tags`); `None` on a hand-built table
-    /// falls back to `block_tags`.
-    pub climbable_blocks: Option<HashSet<String>>,
-    /// `minecraft:can_glide_through` members, as `climbable_blocks`.
-    pub glide_through_blocks: Option<HashSet<String>>,
     pub item_tags: HashMap<String, HashSet<String>>,
     /// Fluid tag name -> member fluid names (`minecraft:water` holds `minecraft:water` and
     /// `minecraft:flowing_water`).
@@ -541,6 +532,9 @@ pub struct Items {
     pub block_tag_order: HashMap<String, Vec<String>>,
     /// Fluid tags in the same order.
     pub fluid_tag_order: HashMap<String, Vec<String>>,
+    /// Entity type tag name -> member type ids, a world's data packs' over the game's own
+    /// (`TagLoader.loadTagsForExistingRegistries`): what `Entity.is(TagKey)` reads.
+    pub entity_type_tags: Arc<HashMap<String, HashSet<String>>>,
     loot: Arc<horizon_world::loot::LootTables>,
     /// `Registries.PREDICATE`: what a table's string condition names, which a
     /// pack replaces or adds to (`LootItemCondition.CODEC`).
@@ -570,7 +564,6 @@ impl Items {
                 .into_iter()
                 .map(|(name, members)| (name, members.into_iter().collect()))
                 .collect();
-            items.refresh_climbable_sets();
         }
         if let Some(tags) = item_tags {
             items.item_tags = tags
@@ -604,6 +597,8 @@ pub struct Instrument {
     pub use_duration: f32,
     /// How far it carries, in blocks (`range / 16` is its volume).
     pub range: f32,
+    /// Durability the horn loses each time it plays (`Instrument.durabilityDamage`).
+    pub durability_damage: i32,
 }
 impl Instrument {
     /// `InstrumentItem.getUseDuration`: `Mth.floor(useDuration * 20)`.
@@ -646,7 +641,9 @@ pub fn inline_instrument(stack: &ItemStack) -> Option<&horizon_core::nbt::Tag> {
     }
 }
 /// `Instrument.DIRECT_CODEC`: a `sound_event` that is an id or `{sound_id}`,
-/// `use_duration` and `range`.
+/// `use_duration`, `range` and `durability_damage`, clamped to 0 when negative
+/// and 0 when the instrument leaves it out, as the built-in goat horn
+/// instruments do.
 fn parse_instrument(v: &Value) -> Instrument {
     let sound = match &v["sound_event"] {
         Value::String(s) => s.clone(),
@@ -656,6 +653,10 @@ fn parse_instrument(v: &Value) -> Instrument {
         sound,
         use_duration: v["use_duration"].as_f64().unwrap_or(0.0) as f32,
         range: v["range"].as_f64().unwrap_or(0.0) as f32,
+        durability_damage: v["durability_damage"]
+            .as_i64()
+            .unwrap_or(0)
+            .clamp(0, i32::MAX as i64) as i32,
     }
 }
 #[path = "condition_files.rs"]
@@ -721,8 +722,18 @@ pub(crate) fn load_tag_lists(
     let mut raw: HashMap<String, TagLayers> = HashMap::new();
     /// Through `json_folder`: from the prepared data file, and read once for
     /// the tables a load builds from the same tags.
-    fn walk(dir: &Path, namespace: &str, raw: &mut HashMap<String, TagLayers>) -> Result<()> {
+    fn walk(
+        dir: &Path,
+        namespace: &str,
+        kind: &str,
+        overlay: &PackOverlay,
+        raw: &mut HashMap<String, TagLayers>,
+    ) -> Result<()> {
         for file in &horizon_world::json_folder::read(dir)?.files {
+            // A pack's filter hides the game's own tag file.
+            if overlay.hides(namespace, &format!("tags/{kind}/{}.json", file.name)) {
+                continue;
+            }
             let v: Value = serde_json::from_slice(file.bytes()?)?;
             raw.insert(
                 format!("{namespace}:{}", file.name),
@@ -735,7 +746,7 @@ pub(crate) fn load_tag_lists(
     for namespace in crate::content_namespaces::tag_namespaces(root) {
         let dir = root.join(format!("data/{namespace}/tags/{kind}"));
         if dir.exists() {
-            walk(&dir, &namespace, &mut raw)?;
+            walk(&dir, &namespace, kind, overlay, &mut raw)?;
         }
     }
     // The packs' entries join the game's own, in pack order; a `replace`
@@ -1203,15 +1214,6 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
-        let block_tags = load_tags(root, "block", overlay)?;
-        let climbable_blocks = block_tags
-            .get("minecraft:climbable")
-            .cloned()
-            .unwrap_or_default();
-        let glide_through_blocks = block_tags
-            .get("minecraft:can_glide_through")
-            .cloned()
-            .unwrap_or_default();
         Ok(Self {
             items,
             block_items: Default::default(),
@@ -1224,14 +1226,13 @@ impl Items {
             mob_visibility,
             order,
             registry_order,
-            block_tags,
-            climbable_blocks: Some(climbable_blocks),
-            glide_through_blocks: Some(glide_through_blocks),
+            block_tags: load_tags(root, "block", overlay)?,
             item_tags: load_tags(root, "item", overlay)?,
             fluid_tags: load_tags(root, "fluid", overlay)?,
             item_tag_order: load_tag_lists(root, "item", overlay)?,
             block_tag_order: load_tag_lists(root, "block", overlay)?,
             fluid_tag_order: load_tag_lists(root, "fluid", overlay)?,
+            entity_type_tags: Arc::new(entity_tags),
             loot,
             predicates: Arc::new(predicates),
             songs: load_songs(root, overlay),
@@ -1293,13 +1294,12 @@ impl Items {
             order: Vec::new(),
             registry_order: Vec::new(),
             block_tags: HashMap::new(),
-            climbable_blocks: None,
-            glide_through_blocks: None,
             item_tags: HashMap::new(),
             fluid_tags: HashMap::new(),
             item_tag_order: HashMap::new(),
             block_tag_order: HashMap::new(),
             fluid_tag_order: HashMap::new(),
+            entity_type_tags: Default::default(),
             loot: Default::default(),
             predicates: Default::default(),
             songs: HashMap::new(),
@@ -1331,28 +1331,17 @@ impl Items {
             .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
             .collect();
         *order = tags;
-        if matches!(registry, TagRegistry::Block) {
-            self.refresh_climbable_sets();
-        }
-    }
-    /// Rebuild the climbable/glide-through copies from `block_tags`.
-    fn refresh_climbable_sets(&mut self) {
-        self.climbable_blocks = Some(
-            self.block_tags
-                .get("minecraft:climbable")
-                .cloned()
-                .unwrap_or_default(),
-        );
-        self.glide_through_blocks = Some(
-            self.block_tags
-                .get("minecraft:can_glide_through")
-                .cloned()
-                .unwrap_or_default(),
-        );
     }
     /// Whether `block` is in the block tag `tag` (`minecraft:fire`, no `#`).
     pub fn block_in_tag(&self, tag: &str, block: &str) -> bool {
         self.block_tags.get(tag).is_some_and(|s| s.contains(block))
+    }
+    /// Whether the entity type `entity` is in the entity type tag `tag` (`minecraft:undead`, no
+    /// `#`): `EntityType.is(TagKey)`, with a world's data packs' tags.
+    pub fn entity_type_in_tag(&self, tag: &str, entity: &str) -> bool {
+        self.entity_type_tags
+            .get(tag)
+            .is_some_and(|s| s.contains(entity))
     }
     /// Whether `fluid` is in the fluid tag `tag` (`minecraft:water`, no `#`): `FluidState.is(TagKey)`.
     pub fn fluid_in_tag(&self, tag: &str, fluid: &str) -> bool {
@@ -3409,6 +3398,28 @@ mod tests {
     use horizon_core::random::LegacyRandom;
     use serde_json::json;
 
+    /// `Instrument.DIRECT_CODEC` reads `durability_damage` as a non-negative
+    /// int that defaults to 0: the built-in instruments leave it out, and a
+    /// datapack's or an inline instrument sets how much a horn wears per use.
+    #[test]
+    fn an_instrument_durability_damage_is_a_non_negative_int() {
+        let instrument = |durability_damage: Option<i32>| {
+            let mut value = json!({
+                "sound_event": "minecraft:item.goat_horn.sound.0",
+                "use_duration": 1.0,
+                "range": 64.0,
+            });
+            if let Some(damage) = durability_damage {
+                value["durability_damage"] = json!(damage);
+            }
+            parse_instrument(&value).durability_damage
+        };
+        assert_eq!(instrument(None), 0);
+        assert_eq!(instrument(Some(3)), 3);
+        // NON_NEGATIVE_INT: a negative value never wears a horn.
+        assert_eq!(instrument(Some(-3)), 0);
+    }
+
     /// The ids `/loot ... loot <id>` takes: a content mod's table in the
     /// root and a world pack's table over it.
     #[test]
@@ -3575,6 +3586,7 @@ mod tests {
         let on = PackOverlay {
             files: &files,
             conditions: &enabled,
+            hidden: &[],
         };
         for kind in ["jukebox_song", "instrument", "enchantment"] {
             assert!(data_files(&root, kind, &off).is_empty());
@@ -3685,6 +3697,42 @@ mod tests {
                 "tag conditions do not skip layers"
             );
         }
+        fs::remove_dir_all(root).unwrap();
+    }
+
+    /// A pack's `filter` hides the root's own tag file: only the pack's
+    /// entries are left, as if the pack had `"replace": true`.
+    #[test]
+    fn a_pack_filter_hides_the_roots_tag_file() {
+        let root = std::env::temp_dir().join(format!("horizon-tag-filter-{}", std::process::id()));
+        let _ = fs::remove_dir_all(&root);
+        fs::create_dir_all(root.join("data/minecraft/tags/item")).unwrap();
+        fs::write(
+            root.join("data/minecraft/tags/item/logs.json"),
+            json!({"values": ["minecraft:oak_log"]}).to_string(),
+        )
+        .unwrap();
+        let filter = horizon_world::pack_filter::PackFilter::from_meta(
+            "file/test",
+            &json!({"filter": {"block": [{"namespace": "minecraft", "path": "^tags/item/"}]}}),
+        )
+        .unwrap();
+        let files = [(
+            "tags/minecraft:item/logs".to_owned(),
+            vec![
+                json!({"values": ["minecraft:stone"]})
+                    .to_string()
+                    .into_bytes(),
+            ],
+        )];
+        let hidden = [filter];
+        let overlay = PackOverlay {
+            files: &files,
+            hidden: &hidden,
+            ..PackOverlay::NONE
+        };
+        let loaded = load_tag_lists(&root, "item", &overlay).unwrap();
+        assert_eq!(loaded["minecraft:logs"], ["minecraft:stone"]);
         fs::remove_dir_all(root).unwrap();
     }
 
@@ -4094,42 +4142,6 @@ mod tests {
         assert_eq!(roll("test:inline"), ["minecraft:diamond 1"]);
         // `test:loop` is already rolling: its own entry adds nothing.
         assert_eq!(roll("test:loop"), ["minecraft:stick 1"]);
-    }
-
-    /// The climbable/glide-through copies follow `block_tags` replacements:
-    /// built by `set_tags`, absent on a hand-built table, untouched by item tags.
-    #[test]
-    fn climbable_sets_follow_block_tag_replacements() {
-        let mut items = Items::empty();
-        assert!(items.climbable_blocks.is_none());
-        let tags = HashMap::from([
-            (
-                "minecraft:climbable".to_owned(),
-                vec!["minecraft:ladder".to_owned(), "minecraft:vine".to_owned()],
-            ),
-            (
-                "minecraft:can_glide_through".to_owned(),
-                vec!["minecraft:vine".to_owned()],
-            ),
-        ]);
-        items.set_tags(TagRegistry::Block, tags.clone());
-        let climbable = items.climbable_blocks.as_ref().unwrap();
-        assert!(climbable.contains("minecraft:ladder"), "{climbable:?}");
-        assert!(climbable.contains("minecraft:vine"), "{climbable:?}");
-        assert!(!climbable.contains("minecraft:stone"), "{climbable:?}");
-        assert!(
-            items
-                .glide_through_blocks
-                .as_ref()
-                .unwrap()
-                .contains("minecraft:vine")
-        );
-        // Replacing the block tags again replaces the copies.
-        items.set_tags(TagRegistry::Block, HashMap::new());
-        assert!(items.climbable_blocks.as_ref().unwrap().is_empty());
-        // Item tags do not touch them.
-        items.set_tags(TagRegistry::Item, tags);
-        assert!(items.climbable_blocks.as_ref().unwrap().is_empty());
     }
 
     /// `TagEntry`: with `expand` the tag entry is one choice per item in the

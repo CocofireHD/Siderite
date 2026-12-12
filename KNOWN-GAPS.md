@@ -24,8 +24,10 @@ docs say plainly what they know (`docs/hosting.md`, `docs/api/server.md` "Not th
 
 ## Gameplay parity (upstream-documented)
 
-- Not implemented: the sculk vibration system (sensors, shriekers, catalyst spread), creaking
-  hearts, lightning (`tickThunder`), some particles.
+- Not implemented: some particles (`docs/rust-parity.md` names those that stay constant). The
+  sculk vibration system (sensors, shriekers, catalyst spread), creaking hearts and lightning
+  (`tickThunder`) are implemented — the sculk system with its parity harnesses
+  (`tools/test_sculk_parity.py` and siblings).
 - Missing entities/behaviours: some dispenser items, projectiles/boats/minecarts/spawn eggs are not
   entities, hoppers do not see minecart containers, turtle hatchlings and happy ghastlings are
   reported as block events.

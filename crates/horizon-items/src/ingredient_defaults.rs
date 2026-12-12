@@ -8,35 +8,22 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
-        let block_tags = load_tags(root, "block", overlay)?;
-        let climbable_blocks = block_tags
-            .get("minecraft:climbable")
-            .cloned()
-            .unwrap_or_default();
-        let glide_through_blocks = block_tags
-            .get("minecraft:can_glide_through")
-            .cloned()
-            .unwrap_or_default();
+        let entity_type_tags = load_tags(root, "entity_type", overlay)?;
         let mut items = Self {
             items: HashMap::new(),
             block_items: Default::default(),
-            component_registry: component_registry(
-                root,
-                &enchantments,
-                &load_tags(root, "entity_type", overlay)?,
-            )?,
+            component_registry: component_registry(root, &enchantments, &entity_type_tags)?,
             component_defaults: component_defaults(defaults)?,
             mob_visibility: HashMap::new(),
             order: Vec::new(),
             registry_order: Vec::new(),
-            block_tags,
-            climbable_blocks: Some(climbable_blocks),
-            glide_through_blocks: Some(glide_through_blocks),
+            block_tags: load_tags(root, "block", overlay)?,
             item_tags: load_tags(root, "item", overlay)?,
             fluid_tags: load_tags(root, "fluid", overlay)?,
             item_tag_order: load_tag_lists(root, "item", overlay)?,
             block_tag_order: load_tag_lists(root, "block", overlay)?,
             fluid_tag_order: load_tag_lists(root, "fluid", overlay)?,
+            entity_type_tags: Arc::new(entity_type_tags),
             loot: Default::default(),
             predicates: Default::default(),
             songs: HashMap::new(),

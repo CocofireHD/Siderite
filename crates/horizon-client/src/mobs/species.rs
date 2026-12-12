@@ -1554,22 +1554,10 @@ impl Def {
                         | S::Zoglin
                         | S::Wither
                 ),
-            // The `burn_in_daylight` entity type tag.
-            burns_in_day: matches!(
-                s,
-                S::Zombie
-                    | S::ZombieHorse
-                    | S::Drowned
-                    | S::ZombieVillager
-                    | S::Skeleton
-                    | S::Stray
-                    | S::Bogged
-                    | S::WitherSkeleton
-                    | S::Phantom
-                    | S::ZombieNautilus
-            ),
             undead,
-            // `#can_breathe_under_water`. Not the dolphin: it holds its breath
+            // `#can_breathe_under_water` as the game ships it, for resources
+            // without the tag file: the loaded tag decides
+            // (`ai::type_breathes_under_water`). Not the dolphin: it holds its breath
             // (4800 ticks) and surfaces for air; nor the iron golem, which keeps
             // its air through its own `decreaseAirSupply` (`ai.rs`).
             breathes_water: (aquatic && s != S::Dolphin)

@@ -1956,6 +1956,9 @@ pub enum MobEvent {
     },
     /// A sound event id that is not a static string (variant sounds).
     SoundId(String, [f64; 3], f32, f32),
+    /// `SourcedSound` for an id that is not a static string: a block's step or
+    /// fall sound played by `Entity.playSound` on the mob's own source.
+    SourcedSoundId(String, mod_api::SoundSource, [f64; 3], f32, f32),
     /// `Level.playLocalSound`: a sound the client plays for itself, never
     /// sent by a server (a breeze's whirl and idle sounds).
     LocalSound(&'static str, [f64; 3], f32, f32),
@@ -2168,6 +2171,16 @@ pub enum MobEvent {
         player: Option<u32>,
     },
     PiglinAlertTarget(undead::PiglinAlert),
+    /// `PiglinAi.maybeRetaliate` under the `universal_anger` rule: piglin `mob`
+    /// was hit by a player; it and each of `piglins` (its `NEARBY_ADULT_PIGLINS`)
+    /// take their own nearest visible attackable player, `mob` the attacker
+    /// when it sees none. `player` is the attacker's connection (`None`: the
+    /// host), which the mob's tick fills in.
+    PiglinUniversalAnger {
+        mob: u32,
+        piglins: Vec<u32>,
+        player: Option<u32>,
+    },
     /// `HoglinAi.broadcastAttackTarget`: receiver and source player connection.
     HoglinAttackTarget {
         mob: u32,
@@ -2659,7 +2672,8 @@ impl MobEvent {
             | Self::DamagePlayer { .. }
             | Self::EffectPlayer { .. }
             | Self::AxolotlSupportPlayer { .. }
-            | Self::ParrotToShoulder { .. } => true,
+            | Self::ParrotToShoulder { .. }
+            | Self::PiglinUniversalAnger { .. } => true,
             Self::SonicBoom { target, .. }
             | Self::Push { target, .. }
             | Self::Knockback { target, .. }
@@ -2838,13 +2852,9 @@ impl Mob {
     pub fn extinguish_fire(&mut self) {
         if self.is_on_fire() {
             let pitch = 1.6 + (self.random.next_float() - self.random.next_float()) * 0.4;
-            let at = [self.position.x, self.position.y, self.position.z];
-            self.outbox.push(MobEvent::Sound(
-                "entity.generic.extinguish_fire",
-                at,
-                0.7,
-                pitch,
-            ));
+            // On the mob's own source: a burning zombie hisses on Hostile.
+            let sound = self.played_sound("entity.generic.extinguish_fire", 0.7, pitch);
+            self.outbox.push(sound);
         }
         self.fire_ticks = self.fire_ticks.min(0);
     }
@@ -3245,6 +3255,8 @@ pub struct PlayerView {
     pub bounds: Aabb,
     pub eye: [f64; 3],
     pub alive: bool,
+    /// `LivingEntity.getHealth`, which `Witch.performRangedAttack` picks Poison or Harming by.
+    pub health: f32,
     /// The `invulnerable` ability, the `Invulnerable` flag or its window,
     /// which `asValidTarget` refuses a target by (arismoko/horizon#1175, arismoko/horizon#916): a
     /// valid-target rule a goal tick's view asks.
@@ -3356,6 +3368,8 @@ pub struct MobWorld<'a> {
     /// The owning side's attribute definitions for species-specific writes.
     pub attributes: &'a Arc<horizon_world::attributes::entity::Catalog>,
     pub movement: &'a horizon_world::movement_properties::BoundMovementProperties,
+    /// `LivingEntity.onClimbable` tags plus open trapdoors and ladders, O(1) by `BlockStateId`.
+    pub climbing: &'a horizon_world::climbing::ClimbingRegistry<'a>,
     pub collision: &'a BlockCollisionRegistry<'a>,
     pub suffocation: &'a horizon_world::suffocation::SuffocationRegistry<'a>,
     pub data: &'a MobData,
@@ -3408,6 +3422,10 @@ pub struct MobWorld<'a> {
     pub thundering: bool,
     pub level: horizon_core::LevelKey,
     pub block_tags: &'a HashMap<String, std::collections::HashSet<String>>,
+    /// The entity type tags with the world's packs' over the game's own
+    /// (`TagLoader.loadTagsForExistingRegistries`); None: the game's own
+    /// ([`MobData::entity_tags`]). See [`MobWorld::entity_type_is`].
+    pub entity_tags: Option<&'a HashMap<String, std::collections::HashSet<String>>>,
     /// Each block's `fallOn` rule (the player's landing registry).
     pub landing: &'a horizon_world::block_landing::BlockLandingRegistry,
     pub biomes: &'a crate::biome::Biomes,
@@ -3449,6 +3467,8 @@ pub struct MobWorld<'a> {
     pub asks_living_destroy_block: bool,
     /// Whether a server listener can cancel baby spawning.
     pub asks_baby_spawn: bool,
+    /// Whether any mod block part subscribes to `IBlockExtension.isLadder`.
+    pub asks_is_ladder: bool,
     /// `Level.getEntity(uuid)`, for the UUIDs a mob kept of entities that were
     /// not in the level (a warden's anger, `AngerManagement.angerByUuid`).
     /// None: this world keeps no entity UUIDs, so nothing is resolved.
@@ -3489,6 +3509,20 @@ pub enum TargetChange {
     Keep,
 }
 impl MobWorld<'_> {
+    /// `EntityType.is(TagKey)`: whether the entity type `id` is in the entity
+    /// type tag `tag`, as the world's packs bind it.
+    pub fn entity_type_is(&self, tag: &str, id: &str) -> bool {
+        match self.entity_tags {
+            Some(tags) => tags.get(tag).is_some_and(|members| members.contains(id)),
+            None => self.data.entity_has(tag, id),
+        }
+    }
+    /// The entity type tags `EntityType.is` reads in this world: the data
+    /// packs' when the world has some, the game's own otherwise.
+    pub fn entity_type_tags(&self) -> &HashMap<String, std::collections::HashSet<String>> {
+        self.entity_tags.unwrap_or(&self.data.entity_tags)
+    }
+
     /// The currently selected player view. The ordinary tick uses `player`;
     /// target-change callbacks can switch a scoped selection during a tick.
     pub fn selected_player(&self) -> Option<&PlayerView> {
@@ -4067,7 +4101,7 @@ impl Mob {
         if !self.alive() {
             return false;
         }
-        if !self.attacker_allows_damage(&source)
+        if !self.attacker_allows_damage(level, &source)
             || !ai::accepts_damage(self, &source, amount, level.attack())
         {
             return false;
@@ -4358,17 +4392,21 @@ impl Mob {
             if !sound.is_empty() {
                 let pitch = self.voice_pitch();
                 if !self.silent {
-                    let at = [self.position.x, self.position.y, self.position.z];
-                    self.outbox
-                        .push(MobEvent::Sound(sound, at, ai::sound_volume(self), pitch));
+                    let sound = self.played_sound(sound, ai::sound_volume(self), pitch);
+                    self.outbox.push(sound);
                 }
             }
             // playSecondaryHurtSound: a thorns hit sounds where the mob
-            // stands, silent or not.
+            // stands, silent or not, on HOSTILE for anything but a player.
             if source.kind == DamageKind::Thorns {
                 let at = [self.position.x, self.position.y, self.position.z];
-                self.outbox
-                    .push(MobEvent::Sound("enchant.thorns.hit", at, 1.0, 1.0));
+                self.outbox.push(MobEvent::SourcedSound(
+                    "enchant.thorns.hit",
+                    mod_api::SoundSource::Hostile,
+                    at,
+                    1.0,
+                    1.0,
+                ));
             }
         }
         // IronGolem.hurtServer: a new crack level plays the damage sound.
@@ -4944,6 +4982,20 @@ impl Mob {
         }
         !(self.kind.flags.undead && matches!(effect, "minecraft:poison" | "minecraft:regeneration"))
     }
+    /// `LivingEntity.addEffect` of a whole `MobEffectInstance`, as a potion's contents give it
+    /// (drunk, splashed or on a tipped arrow): refused where [`Mob::add_effect`] refuses, else
+    /// added with the instance's own ambient, particle and icon flags.
+    pub fn add_effect_from(
+        &mut self,
+        effect: &'static str,
+        instance: crate::effects::EffectInstance,
+    ) -> bool {
+        let effect = horizon_client_core::potions::namespaced(effect);
+        if self.species() == Species::Wither || !self.can_be_affected(effect) {
+            return false;
+        }
+        self.add_effect_instance(effect, instance)
+    }
     pub fn add_effect(&mut self, effect: &'static str, ticks: i32, amplifier: i32) {
         let effect = horizon_client_core::potions::namespaced(effect);
         // LivingEntity.addEffect: an effect the mob refuses is never added, so it
@@ -4988,8 +5040,14 @@ impl Mob {
     }
     /// `Entity.playSound(event, 1.0, 1.0)`: at the feet, and nothing while silent.
     pub fn sound(&self, event: &'static str, events: &mut Vec<MobEvent>) {
+        events.extend(self.play_sound(event, 1.0, 1.0));
+    }
+    /// `Entity.playSound(event, volume, pitch)`: the sound at the entity's
+    /// feet, or nothing while it is silent. Draw a random pitch before calling
+    /// it, as Java computes its arguments before `isSilent` is read.
+    pub fn play_sound(&self, event: &'static str, volume: f32, pitch: f32) -> Option<MobEvent> {
         let at = [self.position.x, self.position.y, self.position.z];
-        events.extend((!self.silent).then_some(MobEvent::Sound(event, at, 1.0, 1.0)));
+        (!self.silent).then_some(MobEvent::Sound(event, at, volume, pitch))
     }
     /// `Mob.getAmbientSoundInterval`; `HappyGhast` waits six times as long
     /// while it carries a passenger.
@@ -5035,8 +5093,43 @@ impl Mob {
             return;
         }
         // Entity.playSound: at the entity's feet.
+        events.push(self.played_sound(event, ai::sound_volume(self), pitch));
+    }
+    /// `Entity.playSound(sound, volume, pitch)`: `sound` at the mob's feet on
+    /// its own `getSoundSource`, whatever the event's name says (a cow's
+    /// `block.grass.step` on Neutral, a zombie's
+    /// `entity.generic.extinguish_fire` on Hostile). It stays a plain `Sound`
+    /// when the name table (`settings::sound_source`) already gives that
+    /// source, so a reader of `Sound` sees no change; otherwise it is a
+    /// `SourcedSound`.
+    pub fn played_sound(&self, sound: &'static str, volume: f32, pitch: f32) -> MobEvent {
         let at = [self.position.x, self.position.y, self.position.z];
-        events.push(MobEvent::Sound(event, at, ai::sound_volume(self), pitch));
+        let source = self.sound_source();
+        if crate::settings::sound_source(sound) == source.index() {
+            MobEvent::Sound(sound, at, volume, pitch)
+        } else {
+            MobEvent::SourcedSound(sound, source, at, volume, pitch)
+        }
+    }
+    /// `played_sound` for a sound id that may not be static (a block's own
+    /// sound type): `SoundId` or `SourcedSoundId`.
+    pub fn played_sound_id(
+        &self,
+        sound: std::borrow::Cow<'static, str>,
+        volume: f32,
+        pitch: f32,
+    ) -> MobEvent {
+        let sound = match sound {
+            std::borrow::Cow::Borrowed(name) => return self.played_sound(name, volume, pitch),
+            std::borrow::Cow::Owned(name) => name,
+        };
+        let at = [self.position.x, self.position.y, self.position.z];
+        let source = self.sound_source();
+        if crate::settings::sound_source(&sound) == source.index() {
+            MobEvent::SoundId(sound, at, volume, pitch)
+        } else {
+            MobEvent::SourcedSoundId(sound, source, at, volume, pitch)
+        }
     }
 }
 /// Model geometry for a mob, posed for its animation state, as camera-relative
@@ -6019,6 +6112,25 @@ mod magic_absorb_tests {
         );
     }
 
+    /// `LivingEntity.addEffect` of a potion's whole instance (a splash's or a tipped arrow's):
+    /// the mob keeps its ambient, particle and icon flags, and refuses it as `add_effect` does.
+    #[test]
+    fn a_mob_takes_a_potions_instance_with_its_flags() {
+        let mut m = witch();
+        let mut speed = crate::effects::EffectInstance::new("speed", 200, 0).with_flags(true, false);
+        speed.show_icon = false;
+        assert!(m.add_effect_from("speed", speed));
+        let name = "minecraft:speed";
+        assert!(m.extra.ambient_effects.contains(&name));
+        assert!(m.extra.hidden_effects.contains(&name));
+        assert!(!m.extra.effects[0].show_icon);
+        let mut undead = witch();
+        Arc::make_mut(&mut undead.kind).flags.undead = true;
+        let poison = crate::effects::EffectInstance::new("poison", 200, 0);
+        assert!(!undead.add_effect_from("poison", poison));
+        assert!(undead.extra.effects.is_empty());
+    }
+
     /// `MobEffectInstance.showIcon` on a mob: a new instance keeps its own, `update` always takes
     /// the incoming one (a change by itself counts), and the basic overload leaves it alone.
     #[test]
@@ -6202,11 +6314,14 @@ mod magic_absorb_tests {
             from: Some([4.0, 2.0, 3.0]),
             attacker_species: None,
         };
+        // playSecondaryHurtSound: HOSTILE for every non-player.
         let sounds = |m: &Mob| -> Vec<(&'static str, [f64; 3], f32, f32)> {
             m.outbox
                 .iter()
                 .filter_map(|e| match e {
-                    MobEvent::Sound(s, at, volume, pitch) => Some((*s, *at, *volume, *pitch)),
+                    MobEvent::SourcedSound(s, mod_api::SoundSource::Hostile, at, volume, pitch) => {
+                        Some((*s, *at, *volume, *pitch))
+                    }
                     _ => None,
                 })
                 .collect()

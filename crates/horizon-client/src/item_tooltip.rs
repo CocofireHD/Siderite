@@ -397,7 +397,7 @@ pub fn name_line(stack: &ItemStack, translate: &dyn Fn(&str) -> Option<String>) 
     {
         return name;
     }
-    if stack.data().is_some_and(|d| d.ominous_banner) {
+    if stack.data().is_some_and(|d| d.ominous_banner) || crate::banner::has_ominous_layers(stack) {
         return translate("block.minecraft.ominous_banner")
             .unwrap_or_else(|| "Ominous Banner".to_owned());
     }
@@ -1888,6 +1888,22 @@ mod tests {
         let plain = ItemStack::new("minecraft:white_banner", 1);
         assert_eq!(name_line(&plain, &translate), "White Banner");
         assert_eq!(rarity(&plain, "common"), "common");
+    }
+
+    /// A banner whose ominous components an old save dropped keeps its name
+    /// from the captain's layer set; a shorter or recoloured one does not.
+    #[test]
+    fn a_nameless_banner_with_the_ominous_layers_reads_as_ominous() {
+        let translate = |key: &str| match key {
+            "block.minecraft.ominous_banner" => Some("Ominous Banner".to_owned()),
+            "block.minecraft.white_banner" => Some("White Banner".to_owned()),
+            _ => None,
+        };
+        let mut banner = crate::mobs::raider::ominous_banner();
+        banner.data_mut().ominous_banner = false;
+        assert_eq!(name_line(&banner, &translate), "Ominous Banner");
+        banner.data_mut().banner_patterns.pop();
+        assert_eq!(name_line(&banner, &translate), "White Banner");
     }
 
     /// `/give @a stick[rarity=epic,enchantments={aqua_affinity:1}]`: the

@@ -13,6 +13,23 @@ pub(super) fn content_files(
         .collect()
 }
 
+/// A recipe can read generated membership through a block-tag ingredient.
+/// Keep any such recipe on the world build path, including nested ingredients.
+fn used_by_recipes(sources: &horizon_client::crafting::ResolvedSources) -> bool {
+    fn refers_to_class(value: &serde_json::Value) -> bool {
+        match value {
+            serde_json::Value::String(text) => text.trim_start_matches('#').starts_with("horizon:class/"),
+            serde_json::Value::Array(values) => values.iter().any(refers_to_class),
+            serde_json::Value::Object(entries) => entries.values().any(refers_to_class),
+            _ => false,
+        }
+    }
+    sources
+        .recipes
+        .iter()
+        .any(|recipe| refers_to_class(&recipe.resolved))
+}
+
 pub(super) fn load_world_rest(
     resource_root: &horizon_assets::resource_source::ResourceRoot,
     resources: &Resources,
@@ -41,6 +58,7 @@ pub(super) fn load_world_rest(
     let overlay = &horizon_world::loot::PackOverlay {
         conditions: &conditions,
         files: &files,
+        hidden: &[],
     };
     progress.set(6);
     // Independent tables load together, within the worker budget the settings
@@ -71,7 +89,12 @@ pub(super) fn load_world_rest(
                 (&sources, &recipes),
             )
         });
-        Ok((items, recipes, stations))
+        Ok((
+            items,
+            recipes,
+            stations,
+            used_by_recipes(&sources),
+        ))
     };
     let load_behaviours = || {
         startup::time("rest.behaviours", || {
@@ -286,7 +309,7 @@ pub(super) fn load_world_rest(
             }),
         )
     };
-    let (items, recipes, stations) = items?;
+    let (items, recipes, stations, recipes_use_class_tags) = items?;
     let (animate, fog) = animate?;
     let (mob_types, mob_data) = mobs?;
     let (transformers, (player_type, player_arm, player_arm_slim, spin_attack)) = transformers?;
@@ -302,6 +325,13 @@ pub(super) fn load_world_rest(
     );
     progress.set(8);
     Ok(WorldRest {
+        table_inputs: WorldTableInputs {
+            root: root.to_owned(),
+            content: resource_root.data_changes().clone(),
+            conditions,
+            registry,
+            recipes_use_class_tags,
+        },
         stations: Arc::new(stations),
         items: Arc::new(items),
         recipes: Arc::new(recipes),

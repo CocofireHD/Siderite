@@ -544,10 +544,12 @@ impl Game<'_> {
         self.armor_stand_assets.apply_resources(armor_stand_assets);
         self.random_tick_sections.clear();
         self.portals.sections.clear();
+        self.portals.gateway_sections.clear();
         self.forget_stand_rests();
         // Each level keeps its own portal answers: the parked ones are stale too.
         for level in self.levels.parked.values_mut() {
             level.portal_sections.clear();
+            level.gateway_sections.clear();
         }
         self.options.resources = root.clone();
         self.mods.root_feature_flags = root_feature_flags;
@@ -905,6 +907,13 @@ pub(super) fn reload_files(
 ) -> ReloadFiles {
     let mut selected = std::collections::BTreeMap::new();
     for pack in packs {
+        // `FallbackResourceManager.listResources`: a pack's filter drops the
+        // lower packs' files it matches.
+        if top == "data"
+            && let Some(filter) = pack.filter()
+        {
+            selected.retain(|_, (_, file): &mut (&DataPack, String)| !filter.hides_file(file));
+        }
         for file in pack.list_under(top, &[converter.directory()]) {
             if let Some(id) = file
                 .strip_prefix(&format!("{top}/"))

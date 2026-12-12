@@ -125,15 +125,26 @@ impl Game<'_> {
             .unwrap_or_default();
         self.levels.limit_border(border)
     }
-    /// Save the border of the level in place (`SavedData`, one per level).
+    /// Save the border of the level in place (`SavedData`, one per level). `WorldBorder`'s
+    /// listeners `setDirty` on every change, a change back to the default included, so a level
+    /// with a saved border writes it again whatever it holds; a default border with no file yet
+    /// writes nothing, as vanilla's new, clean `WorldBorder` does.
     pub(super) fn save_border(&self) {
         if !self.score.loaded || self.remote.is_some() {
             return;
         }
+        let path = self.border_path(self.dim);
+        // The Overworld also loads the root file older builds wrote: a reset must replace it.
+        let saved = path.exists()
+            || (self.dim == super::Dim::Overworld
+                && self
+                    .world_root
+                    .join("data/minecraft/world_border.dat")
+                    .exists());
         // Not `!= WorldBorder::default()`: that counts `max-world-size`, which is never saved.
-        if !self.border.is_default_when_saved()
+        if (saved || !self.border.is_default_when_saved())
             && let Err(e) = save::write_dat(
-                &self.border_path(self.dim),
+                &path,
                 Tag::compound([
                     ("data", self.border.pack()),
                     ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
@@ -983,6 +994,13 @@ impl Game<'_> {
             self.store_skin(location, rgba);
         }
         self.client_hooks_frame();
+    }
+    /// What `draw_tab_list` does for the world's skins, on a frame that
+    /// doesn't draw the tab list layer.
+    pub(super) fn skins_frame_without_tab_list(&mut self) {
+        self.flush_skin_slots();
+        self.update_remote_skins();
+        self.publish_tab_object_skins();
     }
     /// `Hud.extractTabList`: the player list while the player-list key is
     /// held. A local world shows it with a joined LAN guest or a `list`

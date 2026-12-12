@@ -89,7 +89,7 @@ impl Game<'_> {
             None => own.inflate(Vec3::new(1.0, 0.5, 1.0)),
         }
     }
-    pub(super) fn tick_items(&mut self) -> FxHashMap<u32, Vec3> {
+    pub(super) fn tick_items(&mut self) -> FxHashMap<u32, Option<Vec3>> {
         let mut round = self.item_update_round();
         let original_moves = self.tick_dropped_items(&mut round);
         horizon_threads::work::clear_work();
@@ -109,11 +109,12 @@ impl Game<'_> {
     pub(super) fn joined_during_entity_pass(&self, id: u32) -> bool {
         id > self.ticked_entities_through || self.contact_drops.contains(&id)
     }
-    /// Return the original physics displacements for the hopper pass after the item tick.
+    /// Return, for the hopper pass after the item tick, every item that ran its tick, with its
+    /// original physics displacement when it moved.
     pub(super) fn tick_dropped_items(
         &mut self,
         round: &mut native_ticks::TickRound,
-    ) -> FxHashMap<u32, Vec3> {
+    ) -> FxHashMap<u32, Option<Vec3>> {
         let mut items = self.dropped.lift();
         let mut original_moves = FxHashMap::default();
         // ServerLevel.tick: only entities in entity-ticking chunks tick.
@@ -199,6 +200,14 @@ impl Game<'_> {
                 if canceled || halted || i >= items.len() || items[i].id != tick_item_id {
                     continue;
                 }
+            }
+            // `ItemEntity.tick` first discards an entity whose stack has gone
+            // empty, before it moves, ages or merges.
+            if items[i].stack.is_empty() {
+                removed[i] = true;
+                cells.remove(i, items[i].position);
+                finish_each_item!();
+                continue;
             }
             self.tick_saved_invulnerable_time(items[i].id);
             let item = &mut items[i];
@@ -288,6 +297,9 @@ impl Game<'_> {
                 );
             }
             cells.moved(i, item.previous, item.position);
+            // `Entity.setPosRaw`'s `onMove`: a move into another section files the item
+            // there after the items already in it (a hopper's pickup order).
+            item.moved_from(item.previous);
             // Entity.handleOnAboveBubbleColumn: the server sends the particles of
             // the surface of a bubble column the item is at the top of.
             if merging {
@@ -391,7 +403,7 @@ impl Game<'_> {
                 );
             }
             let item = &mut items[i];
-            let mut alive = alive || (item.age < 6000 && item.position.y >= void);
+            let mut alive = alive || (!item.expired(merging) && item.position.y >= void);
             if merging && !removed[i] && item.age >= 6000 && item.position.y >= void {
                 let mut extra_life = 0;
                 self.native_item_expire(item.id, &item.stack, &mut extra_life);
@@ -413,7 +425,7 @@ impl Game<'_> {
                 finish_each_item!();
                 continue;
             }
-            if merging && let Some(original) = original {
+            if merging {
                 original_moves.insert(item.id, original);
             }
             finish_each_item!();
@@ -1125,6 +1137,36 @@ mod destroyed_contents_tests {
         // The spill leaves the level's random alone.
         assert_eq!(game.world.random.next_double(), level.next_double());
         assert_eq!(game.world.random.next_double(), level.next_double());
+    }
+
+    /// `ItemEntity.tick`'s first line: an entity whose stack has gone empty is
+    /// discarded before it moves or ages (a save or a mod can leave one).
+    #[test]
+    #[ignore = "daily"]
+    fn an_empty_item_stack_is_discarded_before_it_ticks() {
+        let mut resources = None;
+        let mut game = server_game(&mut resources);
+        game.build_registries();
+        game.world.chunks.insert(
+            (0, 0),
+            std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+        );
+        game.player = Some(
+            horizon_client::motion::PlayerMotion::new(
+                game.motion,
+                horizon_core::geometry::Vec3::new(8.5, 70.0, 8.5),
+            )
+            .unwrap(),
+        );
+        game.update_chunk_tickets();
+        game.spawn_item_own(
+            ItemStack::new("minecraft:stone", 0),
+            [8.5, 70.0, 8.5],
+            0,
+        );
+        game.ticked_entities_through = u32::MAX;
+        game.tick_items();
+        assert!(game.dropped.is_empty(), "the empty stack left before its tick");
     }
 
     /// The damage command is one of those callers: killing a shulker box item

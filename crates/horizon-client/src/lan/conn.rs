@@ -53,6 +53,13 @@ const READ_TIMEOUT: Duration = Duration::from_secs(30);
 /// sockets would otherwise take for 30 s each. Configuration and play keep [`READ_TIMEOUT`] (a
 /// resource pack downloads in configuration).
 const LOGIN_TIMEOUT: Duration = Duration::from_secs(10);
+/// How long the configuration steps a client completes by itself (answering the known packs,
+/// the content check, finishing) may wait on it in all. Vanilla has no such limit, but its
+/// players in configuration hold no place in the player list; here an admitted login holds one
+/// from `try_admit` on, and each packet renews [`READ_TIMEOUT`], so a client that only answered
+/// pings or sent stray packets would hold it for good. The steps that wait on the player (the
+/// code of conduct, the resource pack prompt) and the server's own work don't count.
+const CONFIGURATION_LIMIT: Duration = Duration::from_secs(120);
 /// Vanilla's server-side disconnect during login is a JSON component.
 fn login_disconnect(c: &mut Connection, reason: &horizon_core::nbt::Tag) {
     let json = component_json(reason);
@@ -315,6 +322,8 @@ pub struct PlayerSender {
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
+    /// The older release the client is on, `None` for 26.3 (`Connection::older_client`).
+    pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
 }
 #[derive(Clone)]
 enum To {
@@ -390,6 +399,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     #[cfg(test)]
@@ -431,6 +441,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         };
         (sender, move || inspect.queued_contents())
     }
@@ -451,6 +462,7 @@ impl PlayerSender {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
     }
     /// The bytes received from and sent to the client on the wire so far.
@@ -495,6 +507,20 @@ impl PlayerSender {
             return true;
         }
         self.reserve(cost)
+    }
+    /// A body framed ahead of the connection's session ([`Self::prepare_payload`]: a mod's plugin message) under
+    /// the id this player's client knows the packet by. 1.21.4 and older number custom_payload one up from
+    /// 26.3, so 26.3's id reads there as custom_chat_completions and drops the client. `None` when the client
+    /// has no such packet.
+    pub fn body_for_client(
+        &self,
+        state: horizon_protocol::State,
+        body: Vec<u8>,
+    ) -> Option<Vec<u8>> {
+        match self.older_client {
+            Some(version) => version.clientbound_body_down(state, body),
+            None => Some(body),
+        }
     }
     /// Prepare a whole encoded packet without publishing it. The channel is diagnostic only;
     /// its wire identifier must already be included in `body`.
@@ -790,6 +816,9 @@ pub(super) fn serve(
 ) -> Result<(), String> {
     let e = |e: horizon_protocol::Error| e.to_string();
     // LegacyQueryHandler, ahead of the frame decoder while status is on.
+    // A socket that sends nothing would otherwise hold the peek, and its thread and place, for
+    // good: the login's own timeout is set before it.
+    let _ = stream.set_read_timeout(Some(LOGIN_TIMEOUT));
     let mut first = [0u8; 1];
     if shared.enable_status() && stream.peek(&mut first).is_ok_and(|n| n == 1) && first[0] == 0xFE {
         return serve_legacy(stream, &shared);
@@ -1351,6 +1380,8 @@ fn serve_login(
         lost(shared, &user, &text);
         return Ok(());
     }
+    // A player's place now: a full server no longer closes this connection to make room.
+    shared.admitted();
     // Holds the admitted uuid until the login reaches play. A panic in a mod listener or in a
     // later login step drops it, which releases the uuid.
     let mut admitted = Admission::new(shared.as_ref(), uuid);
@@ -1576,8 +1607,9 @@ fn login_and_configure(
     )?;
     let mut info = ClientInformation::new(10);
     let mut brand = String::from("vanilla");
+    let mut automatic = CONFIGURATION_LIMIT;
     let known_pack = loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1742,7 +1774,7 @@ fn login_and_configure(
         send(c, cfg::Clientbound::Ping(cfg::Ping { id: 0 }))?;
         let mut content_match = false;
         loop {
-            let (id, payload) = c.recv().map_err(e)?;
+            let (id, payload) = recv_within(c, &mut automatic)?;
             let Some(packet) = receive_configuration(
                 c,
                 id,
@@ -1809,8 +1841,17 @@ fn login_and_configure(
     }
     send(c, cfg::Clientbound::UpdateTags(sync.tags.clone()))?;
     // addOptionalTasks: the code of conduct task comes first.
+    // A client before 1.21.9 has no such packet (its session drops it) and could never answer: it is skipped.
     if let Some(text) =
         super::code_of_conduct::pick(&shared.config.code_of_conducts, &info.language)
+        && c.older_client().is_none_or(|version| {
+            version
+                .clientbound_id_down(
+                    horizon_protocol::State::Configuration,
+                    horizon_protocol::ids::configuration::clientbound::CODE_OF_CONDUCT,
+                )
+                .is_some()
+        })
     {
         accept_code_of_conduct(
             c,
@@ -1841,7 +1882,7 @@ fn login_and_configure(
     }
     send(c, cfg::Clientbound::FinishConfiguration(Empty))?;
     loop {
-        let (id, payload) = c.recv().map_err(e)?;
+        let (id, payload) = recv_within(c, &mut automatic)?;
         let Some(packet) = receive_configuration(
             c,
             id,
@@ -1881,6 +1922,30 @@ fn login_and_configure(
         brand,
         datapack_offer,
     }))
+}
+
+/// The next packet of a configuration step the client completes by itself, its wait taken from
+/// `left`, what is left of [`CONFIGURATION_LIMIT`]: the read waits no longer than that. The
+/// integrated server's own player, over memory, has no limit.
+fn recv_within(c: &mut ConfigIo<'_>, left: &mut Duration) -> Result<(i32, Vec<u8>), String> {
+    let e = |e: horizon_protocol::Error| e.to_string();
+    if c.is_memory() {
+        return c.recv().map_err(e);
+    }
+    if left.is_zero() {
+        return Err("configuration took too long".into());
+    }
+    let shortened = *left < READ_TIMEOUT;
+    if shortened {
+        c.reader.set_read_timeout(Some(*left)).map_err(e)?;
+    }
+    let start = Instant::now();
+    let packet = c.recv();
+    *left = left.saturating_sub(start.elapsed());
+    if shortened {
+        c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;
+    }
+    packet.map_err(e)
 }
 
 fn send_payload_control(
@@ -2262,7 +2327,6 @@ fn play(
         shared.release(parts.uuid);
         return;
     };
-    shared.entered_play();
     let pending = Arc::new(AtomicUsize::new(0));
     let outbox = match io_pool::Outbox::new(pending.clone(), !c.is_memory()) {
         Ok(outbox) => outbox,
@@ -2294,6 +2358,7 @@ fn play(
         menu_extra_rev: parts.channels.menu_extra_rev.revision(),
         packet_counts: packet_counts.clone(),
         connect: typed,
+        older_client: c.older_client(),
     };
     let required_pack = shared
         .config
@@ -3115,6 +3180,35 @@ mod tests {
             .unwrap();
         let announced = io.channels.announced.as_ref().map(|list| list.list());
         assert_eq!(announced, Some(vec!["voicechat:secret".to_owned()]));
+    }
+
+    /// A client that keeps sending packets but never finishes a configuration step it completes
+    /// by itself runs out of the steps' allowance, however often it sends.
+    #[test]
+    fn a_trickle_of_packets_does_not_stretch_the_configuration_steps() {
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let address = listener.local_addr().unwrap();
+        std::thread::spawn(move || {
+            let mut client = Connection::from_stream(TcpStream::connect(address).unwrap()).unwrap();
+            let pong = cfg::Serverbound::Pong(cfg::Ping { id: 1 }).encode();
+            while client.send(&pong).is_ok() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+        });
+        let (stream, _) = listener.accept().unwrap();
+        let mut server = Connection::from_stream(stream).unwrap();
+        server.reader.set_read_timeout(Some(READ_TIMEOUT)).unwrap();
+        let (events, _receiver) = super::super::event_channel_with_capacity(1 << 20);
+        let mut io = ConfigIo::new(&mut server, Transport::empty(), events).unwrap();
+        let mut left = Duration::from_millis(300);
+        let start = Instant::now();
+        let mut read = 0;
+        while recv_within(&mut io, &mut left).is_ok() {
+            read += 1;
+            assert!(start.elapsed() < Duration::from_secs(5), "never ran out");
+        }
+        assert!(read > 1, "the packets were read: {read}");
+        assert!(left.is_zero());
     }
 
     #[test]
@@ -4441,7 +4535,41 @@ mod outgoing_budget_tests {
             menu_extra_rev: 0,
             packet_counts: Arc::default(),
             connect: None,
+            older_client: None,
         }
+    }
+    #[test]
+    fn a_plugin_message_framed_ahead_takes_the_older_clients_id() {
+        use horizon_protocol::{State, ids};
+        let mut s = sender(Framing::Memory);
+        let play = vec![
+            ids::play::clientbound::CUSTOM_PAYLOAD as u8,
+            3,
+            b'a',
+            b':',
+            b'b',
+            7,
+        ];
+        let config = vec![
+            ids::configuration::clientbound::CUSTOM_PAYLOAD as u8,
+            3,
+            b'a',
+            b':',
+            b'b',
+        ];
+        // A 26.3 client takes the body as it is.
+        assert_eq!(
+            s.body_for_client(State::Play, play.clone()),
+            Some(play.clone())
+        );
+        // 1.21.4: custom_payload is 25 in play, still 1 in configuration.
+        s.older_client = Some(horizon_protocol::adapter::ServerVersion::V1_21_4);
+        let down = s.body_for_client(State::Play, play.clone()).unwrap();
+        assert_eq!((down[0], &down[1..]), (25, &play[1..]));
+        assert_eq!(
+            s.body_for_client(State::Configuration, config.clone()),
+            Some(config)
+        );
     }
     #[test]
     fn empty_prepared_journal_records_are_bounded_and_fully_refunded() {

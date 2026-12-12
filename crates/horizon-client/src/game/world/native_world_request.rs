@@ -102,6 +102,30 @@ fn adjacent_manifests(executable: &Path) -> Vec<horizon_mod_package::Manifest> {
         .collect()
 }
 
+/// The manifest name of `caller` when the package the game loaded for it, among `loaded` (the native packages
+/// The manifest name of `caller` when the package the game loaded for it, among `loaded` (the native packages
+/// `Runtime::load` checked against the compiled mods at startup), turns on the permission `grants` reads and
+/// `disabled` does not say the player turned it off; else None (also for an unidentified caller). Nothing on disk
+/// is read: another file with the same id, or a package that is not running, never grants.
+pub(in crate::game) fn grant_from<'a>(
+    caller: Option<&str>,
+    loaded: impl IntoIterator<Item = &'a horizon_mod_package::Manifest>,
+    disabled: impl Fn(&str) -> bool,
+    grants: impl Fn(&horizon_mod_package::manifest::Native) -> bool,
+) -> Option<String> {
+    let caller = caller?;
+    loaded.into_iter().find_map(|manifest| {
+        let declares = manifest.native.as_ref().is_some_and(&grants);
+        granted_name(
+            Some(caller),
+            &manifest.id,
+            &manifest.name,
+            declares,
+            disabled(&manifest.id),
+        )
+    })
+}
+
 impl Game<'_> {
     pub(in crate::game) fn title_state(&self) -> TitleState {
         if self.screen != Screen::Playing {
@@ -128,31 +152,12 @@ impl Game<'_> {
         &self,
         grants: impl Fn(&horizon_mod_package::manifest::Native) -> bool,
     ) -> Option<String> {
-        let caller = mod_api::content::crash::current_native_mod()?;
-        let game_dir = Self::game_dir();
-        let bundles = [mod_list::DIR, mod_list::NATIVE_DIR]
-            .iter()
-            .filter_map(|dir| std::fs::read_dir(game_dir.join(dir)).ok())
-            .flatten()
-            .flatten()
-            .filter_map(|entry| {
-                horizon_mod_package::index::native::read_manifest(&entry.path()).ok()
-            });
-        let adjacent = std::env::current_exe()
-            .ok()
-            .map(|exe| adjacent_manifests(&exe))
-            .into_iter()
-            .flatten();
-        bundles.chain(adjacent).find_map(|manifest| {
-            let declares = manifest.native.as_ref().is_some_and(&grants);
-            granted_name(
-                Some(caller),
-                &manifest.id,
-                &manifest.name,
-                declares,
-                self.settings.mods.disabled.contains(&manifest.id),
-            )
-        })
+        grant_from(
+            mod_api::content::crash::current_native_mod(),
+            self.mods.native.packages().iter().map(|package| &package.manifest),
+            |id| self.settings.mods.disabled.contains(id),
+            grants,
+        )
     }
 
     /// For a native mod: queue asking the player to open `saves/<folder>` on the title screen's next frame.
@@ -241,6 +246,60 @@ mod tests {
             )]),
         )
         .unwrap();
+    }
+
+    /// A native manifest with the caller's id and both permissions.
+    fn grant_manifest() -> String {
+        format!(
+            "id = 'clock'\nname = 'Clock Mod'\nversion = '1.0.0'\napi = '0.2'\nside = 'both'\ncapabilities = ['registries']\n[native]\ngame = '26.3'\nhorizon = '{0}'\nmixins = '{0}'\nworld_control = true\nlevel_reset = true\n",
+            "a".repeat(40)
+        )
+    }
+
+    type Grant = fn(&horizon_mod_package::manifest::Native) -> bool;
+    const GRANTS: [(&str, Grant); 2] = [
+        ("world_control", |native| native.world_control),
+        ("level_reset", |native| native.level_reset),
+    ];
+
+    /// A manifest on disk is not the package the game loaded: a stale `.hmod` in the game folder with the caller's id
+    /// that declares `world_control` and `level_reset` grants neither, while the loaded package for that id does not
+    /// declare them. Only the loaded package's own declaration grants.
+    #[test]
+    fn a_stale_manifest_with_the_callers_id_grants_nothing() {
+        let root = std::env::temp_dir().join(format!("horizon-grant-stale-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let mods = root.join(mod_list::DIR);
+        std::fs::create_dir_all(&mods).unwrap();
+        let files: &[(&str, &[u8])] = &[
+            ("Cargo.toml", b"[package]
+name='clock'
+version='1.0.0'
+"),
+            ("src/lib.rs", b"pub fn hooks() {}"),
+        ];
+        let bundle = horizon_mod_package::Package::write_files(&grant_manifest(), files).unwrap();
+        std::fs::write(mods.join("clock.hmod"), bundle).unwrap();
+        let declaring = horizon_mod_package::Manifest::parse(&grant_manifest()).unwrap();
+        let plain = horizon_mod_package::Manifest::parse(
+            &grant_manifest().replace("world_control = true
+level_reset = true
+", ""),
+        )
+        .unwrap();
+        for (name, grants) in GRANTS {
+            assert_eq!(grant_from(Some("clock"), [&plain], |_| false, grants), None, "{name}");
+            assert_eq!(grant_from(Some("clock"), std::iter::empty(), |_| false, grants), None, "{name}");
+            assert_eq!(
+                grant_from(Some("clock"), [&declaring], |_| false, grants).as_deref(),
+                Some("Clock Mod"),
+                "{name}"
+            );
+            assert_eq!(grant_from(Some("other"), [&declaring], |_| false, grants), None, "{name}");
+            assert_eq!(grant_from(Some("clock"), [&declaring], |_| true, grants), None, "{name}");
+            assert_eq!(grant_from(None, [&declaring], |_| false, grants), None, "{name}");
+        }
+        let _ = std::fs::remove_dir_all(&root);
     }
 
     #[test]

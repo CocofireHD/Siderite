@@ -1372,6 +1372,11 @@ impl Title {
             buffet::drag(buffet, cursor, size);
             return;
         }
+        if let Some(screen) = self.experiments.get_mut().as_mut()
+            && screen.drag_scroll(cursor, size)
+        {
+            return;
+        }
         if self.drag_missing_mods(cursor, size) {
             return;
         }
@@ -1386,6 +1391,9 @@ impl Title {
     pub fn release(&mut self) {
         if let Some(rules) = self.rules.get_mut() {
             rules.release();
+        }
+        if let Some(screen) = self.experiments.get_mut().as_mut() {
+            screen.release_scroll();
         }
         if let Mode::Realms(screen) = &mut self.mode {
             screen.release();
@@ -1405,6 +1413,10 @@ impl Title {
     pub fn scroll_worlds(&mut self, delta: f32, cursor: (f32, f32), size: (f32, f32)) -> bool {
         if let Some(rules) = self.rules.get_mut() {
             rules.wheel(delta, size.1.ceil());
+            return false;
+        }
+        if let Some(screen) = self.experiments.get_mut().as_mut() {
+            screen.wheel(delta, size);
             return false;
         }
         if let Mode::Multiplayer(screen) = &mut self.mode {
@@ -2623,6 +2635,22 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
                     lan,
                     realm: false,
                 },
+                // ConfirmLinkScreen's callback: the parent screen returns, then the link opens
+                // or is copied.
+                crate::multiplayer::Outcome::OpenUri(url, back) => {
+                    self.set_mode(Mode::Multiplayer(*back));
+                    Action::OpenUri(url)
+                }
+                crate::multiplayer::Outcome::CopyText(url, back) => {
+                    self.set_mode(Mode::Multiplayer(*back));
+                    Action::CopyText(url)
+                }
+                crate::multiplayer::Outcome::OpenFolder(dir) => {
+                    if let Err(e) = crate::desktop::open_path(&dir) {
+                        log::warn!("Horizon: could not open {}: {e}", dir.display());
+                    }
+                    Action::None
+                }
                 crate::multiplayer::Outcome::None | crate::multiplayer::Outcome::Open(_) => {
                     Action::None
                 }
@@ -3667,6 +3695,16 @@ Would you like to enable the Narrator or visit the Accessibility Settings?",
             }
         }
         if self.experiments.borrow().is_some() {
+            // A press that holds the scrollbar takes no switch and sounds
+            // no button.
+            if self
+                .experiments
+                .borrow()
+                .as_ref()
+                .is_some_and(|s| s.press_scroll(atlas, cursor, size))
+            {
+                return false;
+            }
             let click = self
                 .experiments
                 .borrow()

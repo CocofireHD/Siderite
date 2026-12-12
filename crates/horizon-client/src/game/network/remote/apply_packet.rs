@@ -6,6 +6,9 @@ use mod_api::DimensionTransitionCause;
 impl Game<'_> {
     pub(super) fn apply_packet_body(&mut self, packet: C) -> Result<()> {
         self.observe_client_packet(&packet);
+        if let Some(r) = self.remote.as_mut() {
+            r.entity_mirror.apply(&packet);
+        }
         match packet {
             // ClientCommonPacketListenerImpl.handlePing runs on the game
             // thread, after all preceding packets (especially teleports).
@@ -73,6 +76,9 @@ impl Game<'_> {
                 // replaces ServerReconfigScreen.
                 if let Some(r) = self.remote.as_mut() {
                     r.reconfiguring = None;
+                    r.abilities = None;
+                    r.last_input = 0;
+                    r.was_sprinting = false;
                     r.attachments.clear();
                     r.viewed.clear();
                     // A new ClientPacketListener owns a fresh clock manager.
@@ -174,6 +180,8 @@ impl Game<'_> {
                         r.own_on_fire = false;
                         r.own_pose = None;
                         r.local_entity_silent = false;
+                        r.last_input = 0;
+                        r.was_sprinting = false;
                     }
                 }
                 // handleRespawn compares the levels' keys: a mod's level is
@@ -364,9 +372,18 @@ impl Game<'_> {
                     // ClientLevel.addEntity: an id it holds already is removed
                     // and added again, after the player.
                     r.ticked_before_player.remove(&(p.id as u32));
-                    // A new entity looks its PlayerInfo up afresh.
-                    r.level_player_textures.remove(&p.id);
+                    // A new entity looks its PlayerInfo up afresh, taking a
+                    // snapshot right away so same-frame PlayerInfoRemove (NPCs)
+                    // does not drop its skin before rendering.
                     if kind == "minecraft:player" {
+                        match r.skin_textures.get(&p.uuid) {
+                            Some(textures) => {
+                                r.level_player_textures.insert(p.id, textures.clone());
+                            }
+                            None => {
+                                r.level_player_textures.remove(&p.id);
+                            }
+                        }
                         r.level_players.insert(p.id, p.uuid);
                         // ClientLevel.addEntity: a player entity whose
                         // PlayerInfo the client holds is a seen player.
@@ -381,6 +398,7 @@ impl Game<'_> {
                     } else {
                         r.level_players.remove(&p.id);
                         r.level_player_names.remove(&p.id);
+                        r.level_player_textures.remove(&p.id);
                     }
                 }
                 // Entity.getTeam: a mob is on a team by its UUID, a player by
@@ -823,8 +841,9 @@ impl Game<'_> {
                     }
                 }
                 // Entity.DATA_SHARED_FLAGS_ID's crouching and sprinting bits:
-                // another player's or a mannequin's crouch (their model and
-                // Entity.isDiscrete's name tag), and the dust a runner raises.
+                // another player's crouch (the model and Entity.isDiscrete's
+                // name tag), and the dust a runner raises. A mannequin crouches
+                // by its pose (remote_mob_data's DATA_POSE).
                 if (mannequin
                     || self
                         .remote
@@ -834,7 +853,9 @@ impl Game<'_> {
                 {
                     for (index, _, value) in &p.values {
                         if let (0, Value::Byte(flags)) = (index, value) {
-                            m.extra.crouching = flags & 2 != 0;
+                            if !mannequin {
+                                m.extra.crouching = flags & 2 != 0;
+                            }
                             m.extra.sprinting = flags & 8 != 0;
                         }
                     }
@@ -1459,6 +1480,8 @@ impl Game<'_> {
                         );
                     }
                 }
+                // DEMO_EVENT: the demo intro popup, or a help line in chat.
+                5 => self.demo_event(p.param),
                 // LIMITED_CRAFTING: LocalPlayer.setDoLimitedCrafting.
                 12 => {
                     if let Some(r) = self.remote.as_mut() {
@@ -1487,7 +1510,9 @@ impl Game<'_> {
                     let stack = self.to_stack(item);
                     self.set_menu_slot(p.container, slot as i32, stack);
                 }
-                self.carried = self.to_stack(&p.carried);
+                if p.container == self.remote_menu().0 {
+                    self.carried = self.to_stack(&p.carried);
+                }
                 self.remote_synced();
             }
             C::ContainerSetSlot(p) => {
@@ -1585,23 +1610,8 @@ impl Game<'_> {
             C::RecipeBookSettings(p) => self.remote_recipe_book_settings(p),
             C::PlaceGhostRecipe(p) => self.remote_ghost_recipe(p),
             C::MerchantOffers(p) => self.remote_merchant_offers(p),
-            C::ContainerClose(_) => {
-                // `LocalPlayer.clientSideCloseContainer` sets the screen to
-                // null, including dialogs and WaitingForResponseScreen. This
-                // differs from clearDialog, which restores the parent screen.
-                let dialog = self.dialog_open();
-                if dialog {
-                    self.close_dialogs();
-                    self.ui.chat_screen = None;
-                    self.book = None;
-                    self.sign_edit = None;
-                }
-                if !self.remote_lectern_closed() && (self.screen == Screen::Inventory || dialog) {
-                    self.remote_close_local();
-                    self.set_screen(Screen::Playing);
-                    self.capture(true);
-                }
-            }
+            // ClientPacketListener.handleContainerClose: the window id is not checked.
+            C::ContainerClose(_) => self.remote_client_side_close_container(),
             C::TagQuery(p) => self.answer_tag_query(p.transaction, p.tag),
             C::Unknown(id, data)
                 if id == horizon_protocol::ids::play::clientbound::COMMAND_SUGGESTIONS =>
@@ -1654,6 +1664,11 @@ impl Game<'_> {
                 // language; mods may change or cancel it. ChatListener.handleOverlay
                 // for the action bar.
                 let mut text = remote_text(&p.content);
+                // ChatListener.handleSystemMessage drops a `<Name> …` line from a
+                // player the Social Interactions screen hides before any hook sees it.
+                if !p.overlay && self.hides_matched_name(&text) {
+                    return Ok(());
+                }
                 if !self.chat_received(true, p.overlay, 0, None, None, &mut text) {
                     return Ok(());
                 }
@@ -1774,7 +1789,7 @@ impl Game<'_> {
                     trust,
                     narration,
                     sender: p.sender,
-                    chat_type: p.chat_type.chat_type,
+                    chat_type: p.chat_type.chat_type.registry_id(),
                     player,
                 });
             }
@@ -1790,12 +1805,13 @@ impl Game<'_> {
                     trust: ChatTrust::Secure,
                     narration,
                     sender: 0,
-                    chat_type: p.chat_type.chat_type,
+                    chat_type: p.chat_type.chat_type.registry_id(),
                     player: None,
                 });
             }
             C::DeleteChat(p) => self.handle_delete_chat(&p.signature)?,
             C::PlayerInfoUpdate(p) => {
+                let mut added_players = Vec::new();
                 if let Some(r) = self.remote.as_mut() {
                     // handlePlayerInfoUpdate: new entries first, then every
                     // action on every known entry.
@@ -1810,6 +1826,9 @@ impl Game<'_> {
                     if p.actions & 1 != 0 {
                         for e in &p.entries {
                             if let Some(name) = &e.name {
+                                if !r.tab_players.contains_key(&e.uuid) {
+                                    added_players.push((e.uuid, name.clone()));
+                                }
                                 r.tab_players.entry(e.uuid).or_insert_with(|| {
                                     horizon_client::tab_list::TabPlayer::new(e.uuid, name.clone())
                                 });
@@ -1831,6 +1850,10 @@ impl Game<'_> {
                             }
                         }
                     }
+                }
+                // `PlayerSocialManager.addPlayer` for each new player-list entry.
+                for (id, name) in added_players {
+                    self.social_add_player(id, &name);
                 }
                 for e in p.entries {
                     if mod_api::__private::listened(mod_api::HookId::ClientPlayerChangeGameType)

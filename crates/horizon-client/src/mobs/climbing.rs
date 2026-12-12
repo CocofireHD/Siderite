@@ -2,31 +2,8 @@
 //! is a ladder (`native_is_ladder`) and on whether the block under an open trapdoor makes the
 //! trapdoor one (`native_makes_open_trapdoor_above_climbable`).
 use crate::mobs::{Mob, MobWorld};
+use horizon_core::jmath::Floor;
 use horizon_core::position::BlockPos;
-
-/// `block` in the climbable tag (`glide` false) or the can-glide-through tag:
-/// the items table's copied set when it has one (one lookup instead of the
-/// tag map's two SipHash walks this runs per mob per tick), else the tag map.
-fn in_tag(w: &MobWorld, block: &str, glide: bool) -> bool {
-    if let Some(items) = w.items {
-        let set = if glide {
-            items.glide_through_blocks.as_ref()
-        } else {
-            items.climbable_blocks.as_ref()
-        };
-        if let Some(set) = set {
-            return set.contains(block);
-        }
-    }
-    w.has_tag(
-        if glide {
-            "minecraft:can_glide_through"
-        } else {
-            "minecraft:climbable"
-        },
-        block,
-    )
-}
 
 impl Mob {
     /// `LivingEntity.onClimbable` (`Spider.onClimbable`: the climbing flag):
@@ -56,37 +33,50 @@ impl Mob {
             return false;
         }
         let (x, y, z) = (
-            self.position.x.floor() as i32,
-            self.position.y.floor() as i32,
-            self.position.z.floor() as i32,
+            self.position.x.floor_i32(),
+            self.position.y.floor_i32(),
+            self.position.z.floor_i32(),
         );
         let state = w.world.block(x, y, z);
-        let facts = w.facts.get(state);
-        if self.extra.fall_flying && in_tag(w, &facts.name, true) {
+        let info = w
+            .climbing
+            .get(state)
+            .unwrap_or(horizon_world::climbing::ClimbingState::EMPTY);
+        // Almost every block (including air) has no climbing, gliding, or open-trapdoor
+        // behavior; when no mod hooks `is_ladder`, short-circuit without touching `BlockFacts`.
+        if info.is_empty() && !w.asks_is_ladder {
+            return false;
+        }
+        if self.extra.fall_flying && info.is_glide_through() {
             return false;
         }
         // `IBlockExtension.isLadder`: the block's parts answer after the tag.
-        let mut ladder = in_tag(w, &facts.name, false);
-        crate::motion::native_is_ladder(
-            w.loop_context,
-            self.id,
-            BlockPos::new(x, y, z),
-            state,
-            &mut ladder,
-        );
+        let mut ladder = info.is_climbable();
+        if w.asks_is_ladder {
+            crate::motion::native_is_ladder(
+                w.loop_context,
+                self.id,
+                BlockPos::new(x, y, z),
+                state,
+                &mut ladder,
+            );
+        }
         if ladder {
             return true;
         }
-        if !facts.has_class("TrapDoorBlock") || w.prop(x, y, z, "open") != Some("true") {
+        let Some(facing) = info.open_trapdoor_facing() else {
             return false;
-        }
+        };
         // `IBlockExtension.makesOpenTrapdoorAboveClimbable`: the parts of the block below answer
         // after vanilla's ladder test.
-        let mut climbable = w.block_name(x, y - 1, z) == "minecraft:ladder"
-            && w.prop(x, y - 1, z, "facing") == w.prop(x, y, z, "facing");
+        let below_state = w.world.block(x, y - 1, z);
+        let mut climbable = w
+            .climbing
+            .get(below_state)
+            .is_some_and(|below| below.ladder_facing() == Some(facing));
         crate::motion::ladder::native_makes_open_trapdoor_above_climbable(
             w.loop_context,
-            w.world.block(x, y - 1, z),
+            below_state,
             BlockPos::new(x, y - 1, z),
             state,
             &mut climbable,
@@ -117,10 +107,7 @@ impl Mob {
     /// value with its key to store (`None` stores nothing). Climbers answer
     /// from their climbing flag alone, which no key captures, so they always
     /// compute (and that computation reads no blocks).
-    pub fn climbable_value(
-        &self,
-        w: &MobWorld,
-    ) -> (bool, Option<([i32; 3], u32, u32, bool)>) {
+    pub fn climbable_value(&self, w: &MobWorld) -> (bool, Option<([i32; 3], u32, u32, bool)>) {
         if self.kind.flags.climber {
             return (self.on_climbable(w), None);
         }

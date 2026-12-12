@@ -152,13 +152,25 @@ pub mod ladder;
 pub mod surface;
 pub use fluids::{
     BubbleColumn, FluidResources, FluidTags, LAVA, PlayerFluids, RiddenBoat, WATER,
-    bubble_column_at, bubble_column_push, bubble_column_push_over, bubble_column_surfaces,
+    bubble_column_at, bubble_column_at_fluids, bubble_column_push, bubble_column_push_over,
+    bubble_column_surfaces,
 };
 pub(crate) use surface::ModBlockFactors;
 pub use surface::{
     block_friction, native_block_jump_factor, native_block_speed_factor, native_friction,
     native_is_ladder,
 };
+
+/// Blocks whose Java class hierarchy includes `TrapDoorBlock` (`LivingEntity.onClimbable`).
+pub fn trapdoor_blocks(facts: &crate::blocks::BlockFacts) -> BTreeSet<String> {
+    let mut out = BTreeSet::new();
+    for state in &facts.states {
+        if state.has_class("TrapDoorBlock") && !out.contains(state.name.as_ref()) {
+            out.insert(state.name.as_ref().to_owned());
+        }
+    }
+    out
+}
 
 pub struct MotionResources {
     pub attributes: Arc<Catalog>,
@@ -239,7 +251,7 @@ impl MotionResources {
         };
         let climbing = ClimbingRegistry::new(
             assets.registry,
-            &tag("minecraft:trapdoors")?,
+            &trapdoor_blocks(facts),
             &tag("minecraft:climbable")?,
             &tag("minecraft:can_glide_through")?,
         )?;
@@ -293,6 +305,10 @@ pub enum MotionEvent {
     Health(crate::health::HealthEvent),
     /// `LivingEntity.handleDamageEvent`: the hurt sound the player hears.
     HurtSound(&'static str),
+    /// `Entity.lavaHurt`'s broadcast GENERIC_BURN after a landed lava hit.
+    LavaBurn {
+        pitch: f32,
+    },
     Fall(crate::landing::FallEvent),
     Recorded {
         mover: MoverType,
@@ -553,6 +569,9 @@ pub struct PlayerMotion {
     pub leather_boots: bool,
     /// An armor piece in `#freeze_immune_wearables` (`LivingEntity.canFreeze`).
     pub freeze_immune: bool,
+    /// `LivingEntity.canBreatheUnderwater`: `minecraft:player` in the world's
+    /// `#can_breathe_under_water`, which only a data pack puts it in.
+    pub breathes_under_water: bool,
     /// A worn enchantment's `damage_immunity` to `#burn_from_stepping` (frost walker).
     pub burn_from_stepping_immune: bool,
     /// `Entity.oldPosition`: where this tick started.
@@ -2309,7 +2328,11 @@ impl MotionWorld<'_, '_, '_> {
     fn lava_cauldron_inside(&mut self) -> Result<()> {
         self.player.ticks_frozen = 0;
         self.player.ignite_for_ticks(300)?;
-        self.environment_hurt("minecraft:lava", 4.0)
+        if self.environment_hurt("minecraft:lava", 4.0)? {
+            let pitch = 2.0 + self.player.random.next_float() * 0.4;
+            self.player.events.push(MotionEvent::LavaBurn { pitch });
+        }
+        Ok(())
     }
     /// `LayeredCauldronBlock.entityInside`: on a server, a burning player
     /// asks for the cauldron's `handleEntityOnFireInside` (runBefore
@@ -3509,7 +3532,9 @@ impl crate::block_contact::InsideWalk for PlayerInside<'_, '_, '_, '_> {
         // (`entity.hurt`, the fire and the fill level), and WitherRoseBlock's
         // server-side effect.
         match name {
-            "minecraft:cactus" => self.m.environment_hurt("minecraft:cactus", 1.0)?,
+            "minecraft:cactus" => {
+                self.m.environment_hurt("minecraft:cactus", 1.0)?;
+            }
             "minecraft:lava_cauldron" => self.m.lava_cauldron_inside()?,
             "minecraft:water_cauldron" | "minecraft:powder_snow_cauldron" => {
                 self.m.layered_cauldron_inside(p);

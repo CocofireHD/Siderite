@@ -500,7 +500,7 @@ fn profile_nbt(p: &horizon_protocol::entity_data::Profile) -> Tag {
 }
 /// `ResolvableProfile.CODEC` read back: the compound `profile_nbt` writes, or a
 /// bare player name (`Codec.withAlternative(FULL_CODEC, PLAYER_NAME, ...)`).
-fn profile_from_nbt(tag: &Tag) -> Option<horizon_protocol::entity_data::Profile> {
+pub(crate) fn profile_from_nbt(tag: &Tag) -> Option<horizon_protocol::entity_data::Profile> {
     if let Tag::String(name) = tag {
         return Some(horizon_protocol::entity_data::Profile {
             name: Some(name.to_string_lossy()),
@@ -2855,6 +2855,7 @@ pub fn item_entity_from_nbt(tag: &Tag, id: u32, bob_offset: f32) -> Option<ItemE
         attachment_lifetime: Default::default(),
         rotation: rotation(tag),
         join: Default::default(),
+        section_order: 0,
         no_gravity: flag(tag, "NoGravity"),
         health: i32::from(short("Health", 5)),
         fire_ticks: i32::from(short("Fire", 0)),

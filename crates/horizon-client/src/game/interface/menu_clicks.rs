@@ -587,8 +587,7 @@ impl Game<'_> {
             && let Some((selected, state)) = stone
         {
             // The same: the list and selection between clicks, then the result.
-            menu.data[0] = selected;
-            menu.stone = state;
+            menu.stone_restore(&env, selected, state);
             menu.set_slot(&env, 1, before[1].clone());
         }
         if anvil_open && let Some(s) = self.station.as_ref() {
@@ -988,6 +987,10 @@ impl Game<'_> {
         self.inv_clicks.cancel_drag();
         self.inv_drag = None;
         self.last_inv_click = None;
+        // A fresh `AbstractContainerScreen` starts with no pending double
+        // click and an empty `lastQuickMoved`.
+        self.inv_double_click = false;
+        self.last_quick_moved = None;
     }
 
     /// A sound a menu click made the player play (a bundle's insert or

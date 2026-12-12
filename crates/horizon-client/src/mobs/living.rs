@@ -5,6 +5,7 @@
 use super::{Mob, MobEvent, MobWorld};
 use crate::health::DamageLevel;
 use crate::{blocks::Fluid, collisions::SceneCollisions};
+use horizon_core::jmath::Floor;
 use horizon_core::{
     geometry::{Aabb, Vec3, trig},
     position::BlockPos,
@@ -53,13 +54,13 @@ pub(super) fn totem_death_effects() -> Vec<crate::items::ConsumeEffect> {
 /// (`(int)(min(0.2F + power / 15, 2.5) * 150)`), none when the fall is within
 /// `safe_fall_distance` (`power = max(floor(fall + 1.0E-6 - safe), 0)`).
 fn landing_dust_count(fall_distance: f64, safe_fall_distance: f64) -> Option<i32> {
-    let power = f64::from(((fall_distance + 1.0e-6 - safe_fall_distance).floor() as i32).max(0));
+    let power = f64::from(((fall_distance + 1.0e-6 - safe_fall_distance).floor_i32()).max(0));
     (power > 0.0).then(|| (150.0 * (f64::from(0.2_f32) + power / 15.0).min(2.5)) as i32)
 }
 /// Where the dust starts: at the mob, or, when its own block is not the one it
 /// landed on (`landing`), on that block's face toward the mob.
 fn landing_dust_at(position: Vec3, landing: [i32; 3]) -> Vec3 {
-    if landing[0] == position.x.floor() as i32 && landing[2] == position.z.floor() as i32 {
+    if landing[0] == position.x.floor_i32() && landing[2] == position.z.floor_i32() {
         return position;
     }
     let dx = position.x - f64::from(landing[0]) - 0.5;
@@ -179,9 +180,9 @@ impl MobWorld<'_> {
         let (lo, hi) = (b.min_position(), b.max_position());
         let mut scene = FlowScene(self);
         let (mut water, mut lava) = (CurrentAccumulator::default(), CurrentAccumulator::default());
-        for x in lo.x.floor() as i32..=(hi.x.ceil() as i32 - 1) {
-            for y in lo.y.floor() as i32..=(hi.y.ceil() as i32 - 1) {
-                for z in lo.z.floor() as i32..=(hi.z.ceil() as i32 - 1) {
+        for x in lo.x.floor_i32()..=(hi.x.ceil() as i32 - 1) {
+            for y in lo.y.floor_i32()..=(hi.y.ceil() as i32 - 1) {
+                for z in lo.z.floor_i32()..=(hi.z.ceil() as i32 - 1) {
                     let p = BlockPos::new(x, y, z);
                     let state = self.fluid_tables.fluid(self.world.block(x, y, z));
                     let current = match state.kind() {
@@ -268,8 +269,7 @@ impl MobWorld<'_> {
     pub fn supporting_block(&self, area: Aabb, from: Vec3) -> Option<[i32; 3]> {
         use horizon_core::geometry::Axis;
         let range = |axis| {
-            (area.min(axis) - 1.0e-7).floor() as i32 - 1
-                ..=(area.max(axis) + 1.0e-7).floor() as i32 + 1
+            (area.min(axis) - 1.0e-7).floor_i32() - 1..=(area.max(axis) + 1.0e-7).floor_i32() + 1
         };
         // Aabb.intersects of the unit cell at `c` along one axis.
         let meets = |axis, c: i32| {
@@ -335,16 +335,8 @@ impl MobWorld<'_> {
     /// corner to the block holding its maximum corner.
     pub fn contains_any_liquid(&self, b: Aabb) -> bool {
         let (lo, hi) = (b.min_position(), b.max_position());
-        let (x0, y0, z0) = (
-            lo.x.floor() as i32,
-            lo.y.floor() as i32,
-            lo.z.floor() as i32,
-        );
-        let (x1, y1, z1) = (
-            hi.x.floor() as i32,
-            hi.y.floor() as i32,
-            hi.z.floor() as i32,
-        );
+        let (x0, y0, z0) = (lo.x.floor_i32(), lo.y.floor_i32(), lo.z.floor_i32());
+        let (x1, y1, z1) = (hi.x.floor_i32(), hi.y.floor_i32(), hi.z.floor_i32());
         (x0..=x1).any(|x| {
             (y0..=y1).any(|y| {
                 (z0..=z1).any(|z| self.facts.get(self.world.block(x, y, z)).fluid != Fluid::None)
@@ -907,6 +899,10 @@ impl Mob {
     /// by that tick's drag, and the server shows the surface of one it is at the
     /// top of.
     pub fn apply_effects_from_blocks(&mut self, w: &MobWorld, events: &mut Vec<MobEvent>) {
+        // Entity.isAffectedByBlocks: a mob with noPhysics (a mod's setter) takes none.
+        if self.no_physics {
+            return;
+        }
         let mut tops = Vec::new();
         // Entity.applyEffectsFromBlocks walks the recorded move, so a mob
         // leaving a column sideways this tick still gets its last lift. The
@@ -959,6 +955,34 @@ impl Mob {
         self.on_ground = on_ground;
         self.supporting = self.supporting_block(w, delta);
         self.species_check_fall_damage(w, level, delta, events);
+    }
+    /// `Entity.move(PLAYER, delta)` in `handleMoveVehicle` for a mount its
+    /// rider's client moves, from `from` to where the server's own collisions
+    /// let it go (`movement`): `setOnGroundWithMovement` only when the move
+    /// went up or down (the server isn't the mount's authority), then
+    /// `applyMovementEmissionAndPlaySound`, since the server is not the
+    /// client (`!level().isClientSide()`). So the server plays the hoof
+    /// steps, gallops and swim strokes and sends the step game event to
+    /// every player, the rider too. The move's position is left to the
+    /// caller's `absSnapTo`, and the steps walked stay even when the move is
+    /// put back.
+    pub fn client_moved_emission(
+        &mut self,
+        w: &MobWorld,
+        from: Vec3,
+        delta: Vec3,
+        movement: Vec3,
+        events: &mut Vec<MobEvent>,
+    ) {
+        let before = self.position;
+        self.position = from.add_vector(movement);
+        if delta.y.abs() > 0.0 {
+            // verticalCollisionBelow, then checkSupportingBlock.
+            self.on_ground = delta.y != movement.y && delta.y < 0.0;
+            self.supporting = self.supporting_block(w, movement);
+        }
+        self.movement_emission(w, movement, events);
+        self.position = before;
     }
     /// LivingEntity.checkFallDamage: the fluid state refreshed out of water
     /// (touching water resets the fall), then Entity.checkFallDamage.
@@ -1079,8 +1103,11 @@ impl Mob {
         let supporting = self.supporting;
         let on = self.supported_on_pos(w, supporting, 1.0e-5);
         let state = w.world.block(on[0], on[1], on[2]);
-        let climbable = w.facts.get(state).name.as_ref() == "minecraft:powder_snow"
-            || w.has_tag("minecraft:climbable", &w.facts.get(state).name);
+        let climbable = w
+            .climbing
+            .get(state)
+            .is_some_and(horizon_world::climbing::ClimbingState::is_climbable)
+            || w.movement.get(state).is_ok_and(|b| b.powder_snow);
         let steps = &mut self.ai.steps;
         steps.move_dist += if climbable { full } else { horizontal };
         steps.fly_dist += full;
@@ -1104,13 +1131,9 @@ impl Mob {
                     && heard
                     && !self.silent
                 {
-                    let at = [self.position.x, self.position.y, self.position.z];
-                    events.push(match sound {
-                        std::borrow::Cow::Borrowed(name) => {
-                            MobEvent::Sound(name, at, volume, pitch)
-                        }
-                        std::borrow::Cow::Owned(name) => MobEvent::SoundId(name, at, volume, pitch),
-                    });
+                    // Entity.playStepSound goes through playSound: the block's
+                    // step sound on the mob's source, not Blocks.
+                    events.push(self.played_sound_id(sound, volume, pitch));
                 }
                 // Entity.walkingStepSound: the amethyst chime after the
                 // footfall, by the effect block's state.
@@ -1144,8 +1167,7 @@ impl Mob {
                 // when the mob is silent, and a skeleton horse counts there.
                 let sound = super::ai::swim_sound(self);
                 if !self.silent {
-                    let at = [self.position.x, self.position.y, self.position.z];
-                    events.push(MobEvent::Sound(sound, at, volume, pitch));
+                    events.push(self.played_sound(sound, volume, pitch));
                 }
             }
         } else if w.facts.is_air(state)
@@ -1191,8 +1213,8 @@ impl Mob {
     ) {
         let tick = self.age as i32;
         let last = self.ai.steps.last_crystal_sound_play_tick;
-        if !w.has_tag("minecraft:crystal_sound_blocks", &w.facts.get(state).name)
-            || tick < last + 20
+        if tick < last + 20
+            || !w.has_tag("minecraft:crystal_sound_blocks", &w.facts.get(state).name)
         {
             return;
         }
@@ -1282,27 +1304,27 @@ impl Mob {
         if offset <= 1.0e-5 {
             return p;
         }
-        let name = &w.facts.get(w.world.block(p[0], p[1], p[2])).name;
+        let state = w.world.block(p[0], p[1], p[2]);
         // (!(offset <= 0.5) || !FENCES) && !WALLS && !(FenceGateBlock)
-        let below = !w.has_tag("minecraft:walls", name)
-            && !w.has_tag("minecraft:fence_gates", name)
-            && (offset > 0.5 || !w.has_tag("minecraft:fences", name));
-        if below {
+        let keeps_column = w.movement.get(state).is_ok_and(|b| {
+            b.wall || b.coefficients.fence_gate || (f64::from(offset) <= 0.5 && b.fence)
+        });
+        if keeps_column {
+            p
+        } else {
             [
                 p[0],
-                (self.position.y - f64::from(offset)).floor() as i32,
+                (self.position.y - f64::from(offset)).floor_i32(),
                 p[2],
             ]
-        } else {
-            p
         }
     }
     /// Entity.getOnPos(offset) without a supporting block record.
     pub fn on_pos(&self, offset: f32) -> [i32; 3] {
         [
-            self.position.x.floor() as i32,
-            (self.position.y - f64::from(offset)).floor() as i32,
-            self.position.z.floor() as i32,
+            self.position.x.floor_i32(),
+            (self.position.y - f64::from(offset)).floor_i32(),
+            self.position.z.floor_i32(),
         ]
     }
     /// `Block.fallOn` of the block under the mob (`Entity.checkFallDamage`):
@@ -1410,8 +1432,7 @@ impl Mob {
     ) -> bool {
         // Breeze.causeFallDamage: a landing from higher than three blocks.
         if self.species() == super::Species::Breeze && distance > 3.0 {
-            let at = [self.position.x, self.position.y, self.position.z];
-            events.push(MobEvent::Sound("entity.breeze.land", at, 1.0, 1.0));
+            events.extend(self.play_sound("entity.breeze.land", 1.0, 1.0));
         }
         // Creeper.causeFallDamage: the fall swells the fuse, up to five ticks
         // short of exploding.
@@ -1483,7 +1504,6 @@ impl Mob {
                 self.block_fall_sound(contact, events);
                 return true;
             }
-            let at = [self.position.x, self.position.y, self.position.z];
             // Monster.getFallSounds: the hostile pair.
             let monster = super::ai::is_monster(self.species());
             let sound = match (monster, damage > 4.0) {
@@ -1495,7 +1515,9 @@ impl Mob {
             // Horses thud and llamas make no generic fall sound; a client's
             // copy leaves every fall sound to the server's broadcast.
             if !horse && !self.extra.client_side {
-                events.push(MobEvent::Sound(sound, at, 1.0, 1.0));
+                // LivingEntity.causeFallDamage's playSound: a hoglin's
+                // generic fall on Hostile.
+                events.push(self.played_sound(sound, 1.0, 1.0));
                 self.block_fall_sound(contact, events);
             }
             self.damage(level, damage as f32, super::Damage::of(source));
@@ -1520,10 +1542,9 @@ impl Mob {
             let state = w.world.block(pos[0], pos[1], pos[2]);
             if !w.facts.is_air(state) {
                 let sounds = w.block_sound_type(self, pos, state, mod_api::BlockSoundCause::Fall);
-                let at = [self.position.x, self.position.y, self.position.z];
-                events.push(MobEvent::SoundId(
-                    sounds.fall.to_string(),
-                    at,
+                // Through Entity.playSound: on the mob's source, not Blocks.
+                events.push(self.played_sound_id(
+                    std::borrow::Cow::Owned(sounds.fall.to_string()),
                     sounds.volume * 0.5,
                     sounds.pitch * 0.75,
                 ));
@@ -1616,9 +1637,9 @@ impl Mob {
         }
         // shouldTravelInFluid: not where the fluid at its feet holds it up.
         let (x, y, z) = (
-            self.position.x.floor() as i32,
-            self.position.y.floor() as i32,
-            self.position.z.floor() as i32,
+            self.position.x.floor_i32(),
+            self.position.y.floor_i32(),
+            self.position.z.floor_i32(),
         );
         let stands_on_fluid = self.kind.flags.lava_walker && w.fluid(x, y, z) == Fluid::Lava;
         if self.is_in_liquid() && self.affected_by_fluids() && !stands_on_fluid {
@@ -1665,12 +1686,7 @@ impl Mob {
                     (false, false) => "entity.generic.small_fall",
                 };
                 if !self.silent {
-                    events.push(MobEvent::Sound(
-                        sound,
-                        [self.position.x, self.position.y, self.position.z],
-                        1.0,
-                        1.0,
-                    ));
+                    events.push(self.played_sound(sound, 1.0, 1.0));
                 }
                 self.damage(
                     level,
@@ -2135,9 +2151,9 @@ fn free_position(
     let (lo, hi) = (area.min_position(), area.max_position());
     let mut collisions = VoxelShape::empty();
     // getBlockCollisions: the block shapes that reach into the area.
-    for x in (lo.x - 1.0e-7).floor() as i32 - 1..=(hi.x + 1.0e-7).floor() as i32 + 1 {
-        for y in (lo.y - 1.0e-7).floor() as i32 - 1..=(hi.y + 1.0e-7).floor() as i32 + 1 {
-            for z in (lo.z - 1.0e-7).floor() as i32 - 1..=(hi.z + 1.0e-7).floor() as i32 + 1 {
+    for x in (lo.x - 1.0e-7).floor_i32() - 1..=(hi.x + 1.0e-7).floor_i32() + 1 {
+        for y in (lo.y - 1.0e-7).floor_i32() - 1..=(hi.y + 1.0e-7).floor_i32() + 1 {
+            for z in (lo.z - 1.0e-7).floor_i32() - 1..=(hi.z + 1.0e-7).floor_i32() + 1 {
                 let boxes = w.block_collision_boxes(x, y, z);
                 let touches = boxes.iter().any(|b| {
                     let (a, c) = (b.min_position(), b.max_position());
@@ -2206,12 +2222,9 @@ impl horizon_world::water_splash::WaterSplashWorld for Splash<'_> {
         pitch: f32,
     ) -> Result<(), Self::Error> {
         if !self.mob.silent {
-            let at = [
-                self.mob.position.x,
-                self.mob.position.y,
-                self.mob.position.z,
-            ];
-            self.events.push(MobEvent::Sound(sound, at, volume, pitch));
+            // A hostile mob's fast-entry `entity.generic.splash` is Hostile.
+            self.events
+                .push(self.mob.played_sound(sound, volume, pitch));
         }
         Ok(())
     }
@@ -2259,9 +2272,9 @@ impl horizon_world::water_splash::WaterSplashWorld for Splash<'_> {
 pub fn eye_probe_cell(previous: Vec3, position: Vec3, eye_height: f64, partial: f64) -> [i32; 3] {
     let at = previous.lerp(position, partial);
     [
-        at.x.floor() as i32,
-        (at.y + eye_height).floor() as i32,
-        at.z.floor() as i32,
+        at.x.floor_i32(),
+        (at.y + eye_height).floor_i32(),
+        at.z.floor_i32(),
     ]
 }
 
@@ -2360,9 +2373,9 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         let offset = f64::from(horizon_world::movement_support::MOVEMENT_SUPPORT_OFFSET);
         let Some(support) = self.mob.supporting else {
             return Ok(BlockPos::new(
-                position.x.floor() as i32,
-                (position.y - offset).floor() as i32,
-                position.z.floor() as i32,
+                position.x.floor_i32(),
+                (position.y - offset).floor_i32(),
+                position.z.floor_i32(),
             ));
         };
         let state = self.world.world.block(support[0], support[1], support[2]);
@@ -2372,7 +2385,7 @@ impl RestitutionWorld for MobRestitution<'_, '_, '_> {
         Ok(if keeps_column {
             BlockPos::new(support[0], support[1], support[2])
         } else {
-            BlockPos::new(support[0], (position.y - offset).floor() as i32, support[2])
+            BlockPos::new(support[0], (position.y - offset).floor_i32(), support[2])
         })
     }
     /// `BlockLandingRegistry.bounce_on`'s only case is the shelf mushroom's
@@ -2441,12 +2454,12 @@ pub fn random_teleport(
         }
         None => (target.x, target.z),
     };
-    let (bx, bz) = (x.floor() as i32, z.floor() as i32);
+    let (bx, bz) = (x.floor_i32(), z.floor_i32());
     if !w.world.loaded(bx, bz) {
         return false;
     }
     let refused = |name: &str| avoid.is_some_and(|tag| w.has_tag(tag, name));
-    let mut by = target.y.floor() as i32;
+    let mut by = target.y.floor_i32();
     let mut ny = target.y;
     let ground = loop {
         if by <= w.world.bottom_y() {
@@ -2473,9 +2486,9 @@ pub fn random_teleport(
     // LevelReader.containsAnyLiquid and findBlocksIn: the same closed range of
     // cells, from BlockPos.containing(min) to BlockPos.containing(max).
     let (lo, hi) = (b.min_position(), b.max_position());
-    for cx in lo.x.floor() as i32..=hi.x.floor() as i32 {
-        for cy in lo.y.floor() as i32..=hi.y.floor() as i32 {
-            for cz in lo.z.floor() as i32..=hi.z.floor() as i32 {
+    for cx in lo.x.floor_i32()..=hi.x.floor_i32() {
+        for cy in lo.y.floor_i32()..=hi.y.floor_i32() {
+            for cz in lo.z.floor_i32()..=hi.z.floor_i32() {
                 if w.fluid(cx, cy, cz) != Fluid::None || refused(w.block_name(cx, cy, cz)) {
                     return false;
                 }
@@ -2628,7 +2641,7 @@ mod tests {
         assert_eq!(eye_probe_cell(previous, position, eye, 0.5), [1, 65, 0]);
         assert_eq!(eye_probe_cell(previous, position, eye, 1.0), [1, 65, 0]);
         // The old probe was the tick's own position on every frame.
-        assert_eq!(position.x.floor() as i32, 1);
+        assert_eq!(position.x.floor_i32(), 1);
         // Falling a block: the eye is at 71.62 at the start of the frame and
         // 70.62 at its end.
         let (previous, position) = (Vec3::new(0.5, 70.0, 0.5), Vec3::new(0.5, 69.0, 0.5));
@@ -2712,6 +2725,7 @@ mod tests {
                 fluid_tables: &motion.fluids,
                 attributes: &motion.attributes,
                 movement: &motion.blocks,
+                climbing: &motion.climbing,
                 collision: &collision,
                 suffocation: &suffocation,
                 data: &data,
@@ -2734,12 +2748,14 @@ mod tests {
                 others_solid: None,
                 daylight: true,
                 monsters_burn: false,
+                entity_tags: None,
                 game_time: 1000,
                 day_time: 18000,
                 raining: false,
                 thundering: false,
                 level: horizon_core::LevelKey::OVERWORLD,
                 block_tags: &items.block_tags,
+                entity_tags: None,
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
@@ -2757,6 +2773,7 @@ mod tests {
                 asks_animal_tame: false,
                 asks_living_destroy_block: false,
                 asks_baby_spawn: false,
+                asks_is_ladder: false,
                 border: None,
                 section_writer: None,
             };
@@ -2846,6 +2863,7 @@ mod tests {
                 fluid_tables: &motion.fluids,
                 attributes: &motion.attributes,
                 movement: &motion.blocks,
+                climbing: &motion.climbing,
                 collision: &collision,
                 suffocation: &suffocation,
                 data: &data,
@@ -2868,12 +2886,14 @@ mod tests {
                 others_solid: None,
                 daylight: true,
                 monsters_burn: false,
+                entity_tags: None,
                 game_time: 1000,
                 day_time: 18000,
                 raining: false,
                 thundering: false,
                 level: horizon_core::LevelKey::OVERWORLD,
                 block_tags: &items.block_tags,
+                entity_tags: None,
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
@@ -2891,6 +2911,7 @@ mod tests {
                 asks_animal_tame: false,
                 asks_living_destroy_block: false,
                 asks_baby_spawn: false,
+                asks_is_ladder: false,
                 border: None,
                 section_writer: None,
             };
@@ -2981,6 +3002,7 @@ mod tests {
             fluid_tables: &motion.fluids,
             attributes: &motion.attributes,
             movement: &motion.blocks,
+            climbing: &motion.climbing,
             collision: &collision,
             suffocation: &suffocation,
             data: &data,
@@ -3003,12 +3025,14 @@ mod tests {
             others_solid: None,
             daylight: true,
             monsters_burn: false,
+            entity_tags: None,
             game_time: 1000,
             day_time: 18000,
             raining: false,
             thundering: false,
             level: horizon_core::LevelKey::OVERWORLD,
             block_tags: &items.block_tags,
+            entity_tags: None,
             landing: &motion.landing,
             biomes: &biomes,
             universal_anger: false,
@@ -3026,6 +3050,7 @@ mod tests {
             asks_animal_tame: false,
             asks_living_destroy_block: false,
             asks_baby_spawn: false,
+            asks_is_ladder: false,
             border: None,
             section_writer: None,
         };
@@ -3121,12 +3146,14 @@ mod tests {
                 asks_animal_tame: false,
                 asks_living_destroy_block: false,
                 asks_baby_spawn: false,
+                asks_is_ladder: false,
                 teams: Default::default(),
                 world: &world,
                 registry,
                 facts: &facts,
                 fluid_tables: &motion.fluids,
                 movement: &motion.blocks,
+                climbing: &motion.climbing,
                 collision: &collision,
                 suffocation: &suffocation,
                 data: &data,
@@ -3147,12 +3174,14 @@ mod tests {
                 others_solid: None,
                 daylight: true,
                 monsters_burn: false,
+                entity_tags: None,
                 game_time: 1000,
                 day_time: 6000,
                 raining: false,
                 thundering: false,
                 level: horizon_core::LevelKey::OVERWORLD,
                 block_tags: &items.block_tags,
+                entity_tags: None,
                 landing: &motion.landing,
                 biomes: &biomes,
                 universal_anger: false,
@@ -3680,7 +3709,7 @@ mod tests {
                         &mut events,
                     );
                     assert!(
-                        matches!(events.as_slice(), [MobEvent::Sound("entity.hostile.small_fall", _, 1.0, 1.0), MobEvent::SoundId(id, _, 0.5, 0.75), ..] if id == block_sound),
+                        matches!(events.as_slice(), [MobEvent::Sound("entity.hostile.small_fall", _, 1.0, 1.0), MobEvent::SourcedSoundId(id, mod_api::SoundSource::Hostile, _, 0.5, 0.75), ..] if id == block_sound),
                         "{events:?}"
                     );
                 }

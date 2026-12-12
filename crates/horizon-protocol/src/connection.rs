@@ -185,7 +185,7 @@ impl Connection {
     pub fn connect(host: &str, port: u16, timeout: Duration) -> Result<Self> {
         let addrs: Vec<_> = (host, port)
             .to_socket_addrs()
-            .map_err(|e| Error::new(format!("Unknown host {host}: {e}")))?
+            .map_err(|e| Error::unknown_host(host, Some(&e)))?
             .collect();
         Self::connect_addresses(host, addrs, timeout)
     }
@@ -265,7 +265,7 @@ impl Connection {
         // fallbacks after it often fail only because the client has no IPv6 route.
         match errors.into_iter().flatten().next() {
             Some(e) => Err(Error::new(format!("Connection refused: {e}"))),
-            None => Err(Error::new(format!("Unknown host {host}"))),
+            None => Err(Error::unknown_host(host, None)),
         }
     }
     pub fn from_stream(stream: TcpStream) -> Result<Self> {
@@ -693,6 +693,10 @@ impl ConnWriter {
                 .collect()),
         }
     }
+    /// The older release this connection's client is on ([`Connection::serve_older`]), `None` for the pinned one.
+    pub fn older_client(&self) -> Option<crate::adapter::ServerVersion> {
+        self.older_client.as_ref().map(|s| s.version)
+    }
     /// The client is of this release: its bodies go out as they are ([`Self::for_client`]).
     pub fn for_client_is_plain(&self) -> bool {
         self.older_client.is_none()
@@ -1010,6 +1014,16 @@ mod tests {
         let refused = error("test", (0..3).map(closed).collect());
         assert!(refused.starts_with("Connection refused"), "{refused}");
         assert_eq!(error("nowhere", Vec::new()), "Unknown host nowhere");
+    }
+
+    #[test]
+    fn an_address_list_with_no_host_is_an_unknown_host() {
+        let unknown = Connection::connect_addresses("nowhere", Vec::new(), Duration::from_secs(5))
+            .err()
+            .unwrap();
+        assert!(unknown.is_unknown_host(), "{unknown}");
+        assert_eq!(unknown.to_string(), "Unknown host nowhere");
+        assert!(!Error::new("Connection refused: refused").is_unknown_host());
     }
 
     #[test]

@@ -35,6 +35,18 @@ pub(super) fn input_keys(flags: u8) -> Keys {
     }
 }
 
+/// `handleMoveVehicle`'s floating inputs for a mount: its own gravity
+/// (`getMaximumFlyingTicks(vehicle)`; none while it has no gravity) and
+/// whether it never floats: a mount with no gravity, and a flying mount,
+/// whose `travelFlying` has no gravity either (a happy ghast, ridden or
+/// standing still in the air).
+fn mount_floating(gravity: f64, no_gravity: bool, flying: bool) -> (f64, bool) {
+    (
+        if no_gravity { 0.0 } else { gravity },
+        no_gravity || flying,
+    )
+}
+
 fn corners(b: Aabb) -> ([f64; 3], [f64; 3]) {
     let (lo, hi) = (b.min_position(), b.max_position());
     ([lo.x, lo.y, lo.z], [hi.x, hi.y, hi.z])
@@ -607,6 +619,18 @@ impl Game<'_> {
         let free_after = scene
             .unobstructed(moved_box.deflate(Vec3::new(1.0E-5, 1.0E-5, 1.0E-5)))
             .unwrap_or(true);
+        // Entity.move's applyMovementEmissionAndPlaySound runs on the server,
+        // before the checks: a living mount's hoof steps, gallops and swim
+        // strokes go from here to every player in range, its rider too, and
+        // its step game event to the sculk around (#20784). A move put back
+        // below has already stepped.
+        if let Some(i) = mount {
+            let mut m = self.mobs[i].clone();
+            let mut steps = Vec::new();
+            m.client_moved_emission(&self.mob_world_base(&[]), old, wanted, resolved, &mut steps);
+            self.mobs[i] = m;
+            let _ = self.handle_mob_events(steps);
+        }
         // Entity.move in `vehicle.move`, before the checks: a long move through
         // water or a reset block resets the fall, which a move put back keeps
         // (`absSnapTo` restores only the position).
@@ -630,7 +654,10 @@ impl Game<'_> {
         // around its box grown by 0.0625 and stretched 0.55 down (water holds a boat up). A flying or
         // no-gravity mount, and a server that allows flight, never float.
         let (gravity, no_gravity) = match mount {
-            Some(i) => (0.08, self.mobs[i].no_gravity),
+            Some(i) => {
+                let m = &self.mobs[i];
+                mount_floating(m.kind.gravity, m.no_gravity, m.kind.flags.flying)
+            }
             None => (0.04, false),
         };
         let around = moved_box
@@ -861,7 +888,7 @@ fn contains_invalid_values([x, y, z]: [f64; 3], yaw: f32, pitch: f32) -> bool {
 
 #[cfg(test)]
 mod controller_tests {
-    use super::{ridden_known_movement, vehicle_driver};
+    use super::{mount_floating, ridden_known_movement, vehicle_driver};
     use crate::game::{Audio, Game, Options, Progress, Settings, load_resources};
     use horizon_client::chunk::Chunk;
     use horizon_client::lan::{Joined, NetConfig, PlayerSender, guest::Guest, hub::HubConfig};
@@ -1084,6 +1111,31 @@ mod controller_tests {
         assert!(
             (seen.x - 0.3).abs() < 1.0e-9 && seen.y == 0.0 && seen.z == 0.0,
             "the second passenger takes the controlling rider's client move: {seen:?}"
+        );
+    }
+
+    /// `handleMoveVehicle`'s floating inputs (`clientVehicleIsFloating` and
+    /// `getMaximumFlyingTicks(vehicle)`): a flying mount (a happy ghast, whose
+    /// `travelFlying` has no gravity) never floats its rider, however level the
+    /// flight and however much air is around it, and a mount takes the allowance
+    /// of its own gravity, not a horse's 80 ticks — a gravity-less mount is never
+    /// kicked for flying. A horse keeps the allowance it always had.
+    #[test]
+    fn a_happy_ghast_never_floats_its_rider() {
+        assert_eq!(
+            mount_floating(0.08, false, true),
+            (0.08, true),
+            "a flying mount (a happy ghast) hovers by nature: its rider is never floating"
+        );
+        assert_eq!(
+            mount_floating(0.08, false, false),
+            (0.08, false),
+            "a horse floats past 80 level ticks, as it always did"
+        );
+        assert_eq!(
+            mount_floating(0.08, true, false),
+            (0.0, true),
+            "a mount with no gravity has no finite allowance and never floats"
         );
     }
 
@@ -1612,6 +1664,132 @@ mod controller_tests {
         assert_eq!(
             game.mobs[0].fall_distance, 0.0,
             "a move put back keeps the cobweb's reset"
+        );
+    }
+
+    /// handleMoveVehicle's `vehicle.move(PLAYER, ...)` runs
+    /// `Entity.applyMovementEmissionAndPlaySound` on the server for a horse
+    /// its guest's client moves: `AbstractHorse.playStepSound` plays there
+    /// and reaches every player, the rider too (#20784). A ridden horse's
+    /// first five steps are `entity.horse.step_wood` whatever it walks on.
+    #[test]
+    #[ignore = "daily"]
+    fn a_guests_horse_steps_on_the_server() {
+        let root = std::path::PathBuf::from(std::env::var_os("HORIZON_TEST_RESOURCES").unwrap());
+        let settings = Settings::default();
+        let loaded = load_resources(
+            horizon_assets::resource_source::ResourceRoot::directory(root.clone()),
+            Vec::new(),
+            None,
+            &root,
+            &settings,
+            std::time::Instant::now(),
+            false,
+            crate::game::execution_role::ExecutionRole::IntegratedServer,
+            &Progress::new(),
+            &mut |_, _| unreachable!(),
+        )
+        .unwrap();
+        let mut options = Options::parse(std::iter::empty()).unwrap().unwrap();
+        options.resources = root.clone();
+        options.game_dir = Some(
+            std::env::temp_dir().join(format!("horizon-horse-steps-unit-{}", std::process::id())),
+        );
+        options.execution_role = crate::game::execution_role::ExecutionRole::IntegratedServer;
+        let mut game = Game::new(
+            &loaded.resources,
+            loaded.pack,
+            loaded.gui.unwrap(),
+            options,
+            settings,
+            Audio::silent(&horizon_assets::resource_source::ResourceSource::directory(
+                root.clone(),
+            )),
+            None,
+        )
+        .unwrap();
+        game.build_registries();
+        game.set_allow_commands(true);
+        let stone = game
+            .pack
+            .assets
+            .registry
+            .default_state("minecraft:stone")
+            .unwrap()
+            .0;
+        let mut chunk = Chunk::empty(0, 0);
+        for x in 0..16 {
+            for z in 0..16 {
+                chunk.set(x, 199, z, stone);
+            }
+        }
+        game.world.chunks.insert((0, 0), Arc::new(chunk));
+        game.block_ticks
+            .add_empty_chunk(ChunkPos::new(0, 0))
+            .unwrap();
+        assert!(game.run_command("forceload add 0 0"));
+        assert!(game.run_command("summon minecraft:horse 1.5 200 4.5 {NoAI:1b,Tame:1b}"));
+        let horse = game.mobs[0].id;
+        game.mobs[0].extra.set_saddled(true);
+        game.mobs[0].on_ground = true;
+        game.mobs[0].rider = Some(horizon_client::mobs::equine::Rider {
+            client: true,
+            ..Default::default()
+        });
+        game.lan_host(
+            super::super::lan::LanSettings {
+                port: 0,
+                guest_commands: true,
+                force_game_mode: false,
+            },
+            NetConfig {
+                announce: false,
+                ..NetConfig::loopback(0, "horse-steps-test".into(), 3)
+            },
+            HubConfig {
+                default_game_mode: 0,
+                guest_commands: true,
+                force_game_mode: false,
+                hardcore: false,
+                view_distance: 2,
+                simulation_distance: 2,
+                dimension: "minecraft:overworld".into(),
+                allow_flight: false,
+                seed: 0,
+                max_players: 3,
+                integrated: false,
+                levels: Default::default(),
+                level_seeds: Default::default(),
+            },
+        )
+        .unwrap();
+        let (mut rider, _packets) = guest_with_packets(2, 21);
+        (rider.vehicle, rider.vehicle_order) = (Some(horse), 1);
+        game.lan.as_mut().unwrap().hub.guests.push(rider);
+        game.audio.heard.clear();
+        // Ten half-block moves east on the stone: 3 blocks of moveDist (×0.6).
+        for step in 1..=10 {
+            game.guest_move_vehicle(
+                2,
+                &play::MoveVehicleRequest {
+                    position: [1.5 + 0.5 * f64::from(step), 200.0, 4.5],
+                    yaw: -90.0,
+                    pitch: 0.0,
+                    on_ground: true,
+                },
+            );
+        }
+        assert_eq!(game.mobs[0].position.x, 6.5, "the guest moves the horse");
+        let steps = game
+            .audio
+            .heard
+            .get("minecraft:entity.horse.step_wood")
+            .copied()
+            .unwrap_or(0);
+        assert!(
+            (2..=3).contains(&steps),
+            "the server plays the ridden horse's steps: {:?}",
+            game.audio.heard
         );
     }
 

@@ -580,6 +580,26 @@ impl Game<'_> {
                 }
             }
         }
+        // EyeOfEnder.DATA_ITEM_STACK: the stack an eye is drawn as.
+        if let Some(stack) = values
+            .iter()
+            .find_map(|(index, _, value)| match (index, value) {
+                (8, Value::Item(stack)) => Some(stack),
+                _ => None,
+            })
+            && self.end.eye_positions().any(|(e, _)| e == id)
+        {
+            match self.to_stack(stack) {
+                Some(stack) => {
+                    self.end.remote_eye_item(id, stack);
+                }
+                // An empty stack replaces the old one; a stack refused for its
+                // unnegotiated components leaves it.
+                None if stack.is_none() => self.end.remote_eye_cleared(id),
+                None => {}
+            }
+            return;
+        }
         if self.potions.has_thrown(id) {
             // ThrowableItemProjectile.DATA_ITEM_STACK: the potion it is.
             for (index, _, value) in values {
@@ -767,7 +787,7 @@ impl Game<'_> {
             self.res.facts(),
             &self.res.motion().fluids,
             Some(self.border.geometry()),
-            Some(&self.res.motion().blocks),
+            Some(world_movement!(self)),
         );
         self.tnts.retain_mut(|t| {
             // A fluid lookup that fails leaves it where its move put it.

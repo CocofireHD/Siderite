@@ -62,7 +62,7 @@ use horizon_client::{
         spawning::{self, BiomeFacts},
     },
     particles::{ParticleOptions, ParticleType},
-    projectiles::{Hit, Projectile, ProjectileKind, ProjectileWorld, clip_including_border},
+    projectiles::{Hit, Projectile, ProjectileKind, ProjectileWorld, border_stop},
 };
 use horizon_client_render::render_geometry::EntitySpan;
 use horizon_core::{
@@ -466,6 +466,7 @@ impl Game<'_> {
                 p.position.z,
             ],
             alive: !p.health.dead_or_dying(),
+            health: p.health.health(),
             invulnerable: p.invulnerable
                 || p.health.permanently_invulnerable
                 || p.health.invulnerable_time > 0,
@@ -1958,6 +1959,16 @@ impl Game<'_> {
                         MobEvent::Sound(s, _, volume, pitch) => {
                             self.audio.play(&full_id(s), Some(center), volume, pitch);
                         }
+                        // Entity.playSound: where the event recorded it (the feet).
+                        MobEvent::SourcedSound(s, sound_source, at, volume, pitch) => {
+                            self.audio.play_on(
+                                sound_source.index(),
+                                &full_id(s),
+                                Some(at),
+                                volume,
+                                pitch,
+                            );
+                        }
                         MobEvent::Infested { at, velocities } => infested.push((at, velocities)),
                         other => {
                             // Left for the end of the tick.
@@ -2247,7 +2258,8 @@ impl Game<'_> {
                         target: Who::Player,
                         player,
                         ..
-                    } = &mut event
+                    }
+                    | MobEvent::PiglinUniversalAnger { player, .. } = &mut event
                     {
                         *player = conn;
                         self.handle_mob_events(vec![event])?;
@@ -2400,6 +2412,10 @@ impl Game<'_> {
                 }
                 MobEvent::SoundId(name, at, volume, pitch) => {
                     self.audio.play(&name, Some(at), volume, pitch)
+                }
+                MobEvent::SourcedSoundId(name, source, at, volume, pitch) => {
+                    self.audio
+                        .play_on(source.index(), &full_id(&name), Some(at), volume, pitch)
                 }
                 MobEvent::GameEvent {
                     event, at, source, ..
@@ -2908,9 +2924,65 @@ impl Game<'_> {
                     // player target is the one the alerting mob saw when it sent this, not
                     // the receiver's nearest, nor whom an earlier alert in the batch rebound
                     // the alerting mob to.
-                    self.set_event_ai_target(mob, Some(target), player);
+                    let previous = self
+                        .mobs
+                        .iter()
+                        .find(|m| m.id == mob)
+                        .and_then(|m| m.ai.target);
+                    let accepted = self.set_event_ai_target(mob, Some(target), player);
+                    // `PiglinAi.setAngerTarget` (broadcast recipients): a
+                    // hoglin anger target also starts the recipient's hunt
+                    // wait. `setAngerTargetIfCloserThanCurrent` does not
+                    // re-set a target the piglin already holds, and
+                    // `broadcastAngerTarget` skips a hoglin that cannot be
+                    // hunted, so the wait starts only when the accepted
+                    // target actually changes to a huntable hoglin.
+                    let wait = {
+                        let changed_to_hoglin = {
+                            let m = self.mobs.iter().find(|m| m.id == mob);
+                            m.is_some_and(|m| {
+                                m.ai.target.is_some()
+                                    && m.ai.target != previous
+                                    && matches!(m.ai.target, Some(Who::Mob(id)) if self
+                                        .mobs
+                                        .iter()
+                                        .any(|t| t.id == id
+                                            && t.species() == Species::Hoglin
+                                            && !t.is_baby()
+                                            && !t.extra.cannot_be_hunted))
+                            })
+                        };
+                        let recipient_ok =
+                            self.mobs.iter().find(|m| m.id == mob).is_some_and(|m| {
+                                m.species() == Species::Piglin
+                                    && !m.is_baby()
+                                    && horizon_client::mobs::piglin::can_hunt(m)
+                            });
+                        if accepted && recipient_ok && changed_to_hoglin {
+                            Some(
+                                horizon_core::random::RandomSource::next_int_between_inclusive(
+                                    &mut self.world.random,
+                                    600,
+                                    2400,
+                                )
+                                .unwrap_or(600),
+                            )
+                        } else {
+                            None
+                        }
+                    };
+                    if let Some(wait) = wait
+                        && let Some(m) = self.mobs.iter_mut().find(|m| m.id == mob)
+                    {
+                        m.extra.ints[0] = wait;
+                    }
                 }
                 MobEvent::PiglinAlertTarget(alert) => self.piglin_alert_target(alert),
+                MobEvent::PiglinUniversalAnger {
+                    mob,
+                    piglins,
+                    player,
+                } => self.piglin_universal_anger(mob, &piglins, player),
                 MobEvent::HoglinAttackTarget {
                     mob,
                     target,
@@ -4476,7 +4548,10 @@ impl Game<'_> {
         let mut vehicle_winds = self.vehicle_winds();
         let targets = self.projectile_targets();
         // A stand without gravity has `noPhysics`: hurting projectiles skip it.
-        let free_stands = self.armor_stands.iter().any(|a| a.no_gravity);
+        let free_stands = self
+            .armor_stands
+            .iter()
+            .any(|a| a.no_physics.unwrap_or(a.marker || a.no_gravity));
         let breezes: Vec<u32> = self
             .mobs
             .iter()
@@ -5227,6 +5302,7 @@ impl Game<'_> {
                 .then_some(self as &dyn horizon_client::mobs::MobHooks),
             owners: self,
             can_harm_player: self,
+            border: Some(self.border.bounds()),
         }
     }
     /// Dispatch with the projectile's actual owner context, including a guest shooter.
@@ -8213,6 +8289,15 @@ impl Game<'_> {
                     packed,
                     out,
                 );
+            // The sulfur cube's CustomHeadLayer (the skull it swallowed, or a head item) sits
+            // inside its translucent shell, which writes depth: drawn before the body, as the
+            // opaque core is.
+            let worn_first = mob.species() == Species::SulfurCube
+                && !modded
+                && horizon_client::mobs::render::layers_shown(mob);
+            if worn_first {
+                self.mob_block_geometry(mob, camera, alpha, packed, None, out);
+            }
             // Other players on a server: PlayerRenderer's HumanoidArmorLayer.
             let armor = if is_player {
                 self.worn_armor_layers(mob)
@@ -8339,6 +8424,10 @@ impl Game<'_> {
                 self.shoulder_parrots_geometry(mob, camera, alpha as f32, packed, out);
                 self.spin_attack_geometry(mob, camera, alpha as f32, packed, out);
                 self.stuck_in_body_geometry(mob, mob.id as i32, camera, alpha as f32, packed, out);
+            } else if layers && !modded {
+                // HumanoidMobRenderer's WingsLayer: no `isInvisible` check either. A mod's
+                // renderer for the type replaces the vanilla layers, wings included.
+                self.humanoid_mob_wings_geometry(mob, camera, alpha as f32, packed, out);
             }
             // Cosmetics (game/cosmetics.rs), posed on the GPU with the mob's own jobs: culled
             // with it.
@@ -8361,7 +8450,7 @@ impl Game<'_> {
             }
             // CustomHeadLayer (a pumpkin, skull or head item) included.
             if layers {
-                if !modded {
+                if !modded && !worn_first {
                     // Held items join the GPU path's draws, their silhouette too.
                     let skin = (skinning && silhouette_on_gpu).then_some(&mut skinned);
                     self.mob_block_geometry(mob, camera, alpha, packed, skin, out);

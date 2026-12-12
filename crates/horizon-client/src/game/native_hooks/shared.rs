@@ -3747,6 +3747,40 @@ fn mod_screen_opens(
     None
 }
 
+#[derive(Default)]
+pub(in crate::game) struct ModScreenPointer {
+    pub(in crate::game) grab: bool,
+    motion: [f64; 2],
+}
+
+impl ModScreenPointer {
+    /// The screen became `screen`: a mod screen opening starts with a free
+    /// pointer and no motion, and any other screen ends the grab.
+    pub(in crate::game) fn screen_changed(&mut self, screen: Screen) {
+        self.grab = false;
+        if screen == Screen::Mod {
+            self.motion = [0.0; 2];
+        }
+    }
+    /// A grabbed pointer moved by `(x, y)` device units; motion with the
+    /// pointer free is the cursor's, not this.
+    pub(in crate::game) fn moved(&mut self, x: f64, y: f64) {
+        if self.grab {
+            self.motion[0] += x;
+            self.motion[1] += y;
+        }
+    }
+    pub(in crate::game) fn motion(&self) -> [f64; 2] {
+        self.motion
+    }
+}
+
+/// Whether a window that gets the focus back takes the pointer again: in the
+/// world where it held it, and on a mod's screen whose mod still asks for it.
+pub(in crate::game) fn refocus_regrabs(held: bool, screen: Screen, mod_grab: bool) -> bool {
+    held && (screen == Screen::Playing || (screen == Screen::Mod && mod_grab))
+}
+
 fn client_packet_view(packet: &horizon_protocol::packets::play::Clientbound) -> ClientPacket {
     use horizon_protocol::packets::play::Clientbound;
     use mod_api::Identifier;

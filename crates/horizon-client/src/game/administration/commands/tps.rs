@@ -35,8 +35,12 @@ impl Game<'_> {
     pub(super) fn cmd_tps(&mut self) -> R<i32> {
         let budget_ms = self.clock.tick_duration().as_secs_f64() * 1_000.0;
         let [one, five, fifteen] = self.clock.tps_averages();
-        self.feedback_unbroadcast(Text::translate(
+        // Fallbacks beside every key: a client without Horizon's strings
+        // (vanilla, or a build whose en_us lacks the entry) reads English
+        // instead of the raw key.
+        self.feedback_unbroadcast(Text::translate_with_fallback(
             "horizon.command.tps.tps",
+            "TPS from last 1m, 5m, 15m: %s, %s, %s",
             &[tps_text(one), tps_text(five), tps_text(fifteen)],
         ));
         let millis = |nanos: u64| nanos as f64 / 1_000_000.0;
@@ -49,8 +53,9 @@ impl Game<'_> {
                 .unwrap_or(0)
         };
         let average = millis(self.clock.average_nanos());
-        self.feedback_unbroadcast(Text::translate(
+        self.feedback_unbroadcast(Text::translate_with_fallback(
             "horizon.command.tps.mspt",
+            "MSPT: average %s, p50 %s, p95 %s, p99 %s",
             &[
                 mspt_text(average, budget_ms),
                 mspt_text(millis(at(0.5)), budget_ms),
@@ -82,17 +87,16 @@ impl Game<'_> {
         // refresh inside publishing holds it after that.
         self.publish_boss_bars();
         if states.len() == 1 {
-            self.feedback(Text::translate(
-                if states[0] {
-                    "horizon.tpsbar.on"
-                } else {
-                    "horizon.tpsbar.off"
-                },
-                &[],
-            ));
+            let (key, fallback) = if states[0] {
+                ("horizon.tpsbar.on", "TPS bar on")
+            } else {
+                ("horizon.tpsbar.off", "TPS bar off")
+            };
+            self.feedback(Text::translate_with_fallback(key, fallback, &[]));
         } else if !states.is_empty() {
-            self.feedback(Text::translate(
+            self.feedback(Text::translate_with_fallback(
                 "horizon.tpsbar.toggled",
+                "Toggled the TPS bar for %s players",
                 &[Text::literal(states.len().to_string())],
             ));
         }
