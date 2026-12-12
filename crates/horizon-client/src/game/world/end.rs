@@ -1619,17 +1619,19 @@ impl Game<'_> {
         };
         let ticking = self.entity_ticking_area();
         let ticks = |at: Vec3| ticking(at.x.floor() as i32, at.z.floor() as i32);
-        let items: Vec<(u32, Vec3, f32, f32)> = self
+        // Walked in place: the items/mobs lists were collected only to be
+        // walked once, allocating three vectors every tick.
+        let entities = self
             .dropped
             .iter()
             .filter(|e| ticks(e.position))
             .map(|e| (e.id, e.position, 0.25, 0.25))
-            .collect();
-        let mobs: Vec<(u32, Vec3, f32, f32)> = self
-            .mobs
-            .iter()
-            .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
-            .map(|m| (m.id, m.position, m.width(), m.height()))
+            .chain(
+                self.mobs
+                    .iter()
+                    .filter(|m| ticks(m.position) && self.mob_portal_eligible(m))
+                    .map(|m| (m.id, m.position, m.width(), m.height())),
+            )
             .chain(
                 self.boats
                     .iter()
@@ -1655,10 +1657,9 @@ impl Game<'_> {
                             super::minecarts::HEIGHT as f32,
                         )
                     }),
-            )
-            .collect();
+            );
         let mut inside: Vec<(u32, BlockPos)> = Vec::new();
-        for (id, to, width, height) in items.into_iter().chain(mobs) {
+        for (id, to, width, height) in entities {
             let from = self.portals.before.get(&id).copied().unwrap_or(to);
             let found = horizon_client::end_gateway::swept_gateway(from, to, width, height, |p| {
                 is_gateway(self, p)

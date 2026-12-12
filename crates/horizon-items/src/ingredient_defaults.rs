@@ -8,6 +8,15 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
+        let block_tags = load_tags(root, "block", overlay)?;
+        let climbable_blocks = block_tags
+            .get("minecraft:climbable")
+            .cloned()
+            .unwrap_or_default();
+        let glide_through_blocks = block_tags
+            .get("minecraft:can_glide_through")
+            .cloned()
+            .unwrap_or_default();
         let mut items = Self {
             items: HashMap::new(),
             block_items: Default::default(),
@@ -20,7 +29,9 @@ impl Items {
             mob_visibility: HashMap::new(),
             order: Vec::new(),
             registry_order: Vec::new(),
-            block_tags: load_tags(root, "block", overlay)?,
+            block_tags,
+            climbable_blocks: Some(climbable_blocks),
+            glide_through_blocks: Some(glide_through_blocks),
             item_tags: load_tags(root, "item", overlay)?,
             fluid_tags: load_tags(root, "fluid", overlay)?,
             item_tag_order: load_tag_lists(root, "item", overlay)?,

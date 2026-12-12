@@ -30,6 +30,7 @@ mod terrain_cmds;
 mod test_locate;
 mod test_runs;
 mod text_commands;
+mod ping;
 mod tps;
 mod world_cmds;
 
@@ -1168,6 +1169,7 @@ impl Game<'_> {
             "spreadplayers" => self.cmd_spreadplayers(ctx),
             id if id.starts_with("forceload.") => self.cmd_forceload(id, ctx),
             id if id.starts_with("pregen.") => self.cmd_pregen(id, ctx),
+            "ping" => self.cmd_ping(ctx),
             "tps" => self.cmd_tps(),
             "tpsbar" => self.cmd_tpsbar(ctx),
             "fillbiome" => self.cmd_fillbiome(ctx),

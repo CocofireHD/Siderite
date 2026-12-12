@@ -103,6 +103,15 @@ pub(super) struct SculkState {
     damaged: FxHashMap<u32, u64>,
     /// Set while the mobs' events are posted (`tick_mob_sculk_events`).
     mob_slots: Option<MobSlots>,
+    /// Scratch for `tick_mob_sculk_events`, kept across ticks so the mob
+    /// snapshot and the slot maps do not allocate (and rehash) every tick.
+    mob_snapshot: Vec<(u32, [f64; 3], bool, bool, Species, u64, Option<u32>, u32, bool)>,
+    mob_slots_scratch: Option<MobSlots>,
+    alive_ids: FxHashSet<u32>,
+    /// Scratch for the dropped items' spots in `tick_entity_events`.
+    item_spots: Vec<[f64; 3]>,
+    /// Scratch for who stands on the ground in `sculk_step_on`.
+    standing: Vec<(Who, [f64; 3])>,
     last_health: Option<f32>,
     /// The darkness effect's blend factor, previous and current tick.
     pub darkness: (f32, f32),
@@ -464,21 +473,69 @@ impl Game<'_> {
         // Nothing to do while no chunk came or went.
         let revision = self.world.chunks.membership_revision();
         if self.sculk.ticks.is_multiple_of(10) && self.sculk.known_revision != Some(revision) {
+            // Replay the chunk map's membership deltas since the last sync:
+            // flying churns thousands of chunks, and re-collecting every
+            // resident key into a fresh set just to diff it twice a second
+            // is waste the map already answers for. A gap in the delta ring
+            // or a reset falls back to the full diff below.
+            let deltas = self
+                .sculk
+                .known_revision
+                .and_then(|known| self.world.chunks.deltas_since(known))
+                .map(|deltas| deltas.collect::<Vec<_>>());
+            match deltas {
+                Some(deltas) => {
+                    use horizon_client::chunk_map::ChunkMembershipDelta;
+                    let mut gone: Vec<(i32, i32)> = Vec::new();
+                    for (_, delta) in deltas {
+                        match delta {
+                            ChunkMembershipDelta::Added(key) => {
+                                if self.sculk.known.insert(key) {
+                                    self.sculk_scan_chunk(key);
+                                }
+                            }
+                            ChunkMembershipDelta::Removed(key) => {
+                                self.sculk.known.remove(&key);
+                                gone.push(key);
+                            }
+                            ChunkMembershipDelta::Reset => {
+                                unreachable!("deltas_since excludes resets")
+                            }
+                        }
+                    }
+                    // A chunk that left and came back within the window is
+                    // still known, so its index entries stand.
+                    let gone: HashSet<(i32, i32)> = gone
+                        .into_iter()
+                        .filter(|key| !self.sculk.known.contains(key))
+                        .collect();
+                    if !gone.is_empty() {
+                        self.sculk
+                            .index
+                            .retain(|p| !gone.contains(&(p.0 >> 4, p.2 >> 4)));
+                    }
+                }
+                None => {
+                    let loaded: HashSet<(i32, i32)> =
+                        self.world.chunks.keys().copied().collect();
+                    let arrived: Vec<(i32, i32)> =
+                        loaded.difference(&self.sculk.known).copied().collect();
+                    for key in arrived {
+                        self.sculk_scan_chunk(key);
+                    }
+                    // The blocks of every chunk that left, in one pass: a player
+                    // leaving unloads thousands of chunks at once.
+                    let gone: HashSet<(i32, i32)> =
+                        self.sculk.known.difference(&loaded).copied().collect();
+                    if !gone.is_empty() {
+                        self.sculk
+                            .index
+                            .retain(|p| !gone.contains(&(p.0 >> 4, p.2 >> 4)));
+                    }
+                    self.sculk.known = loaded;
+                }
+            }
             self.sculk.known_revision = Some(revision);
-            let loaded: HashSet<(i32, i32)> = self.world.chunks.keys().copied().collect();
-            let arrived: Vec<(i32, i32)> = loaded.difference(&self.sculk.known).copied().collect();
-            for key in arrived {
-                self.sculk_scan_chunk(key);
-            }
-            // The blocks of every chunk that left, in one pass: a player
-            // leaving unloads thousands of chunks at once.
-            let gone: HashSet<(i32, i32)> = self.sculk.known.difference(&loaded).copied().collect();
-            if !gone.is_empty() {
-                self.sculk
-                    .index
-                    .retain(|p| !gone.contains(&(p.0 >> 4, p.2 >> 4)));
-            }
-            self.sculk.known = loaded;
         }
         self.sculk_sync_writes();
     }
@@ -1317,13 +1374,16 @@ impl Game<'_> {
             return;
         }
         self.sculk_step_on_player();
-        let mut standing: Vec<(Who, [f64; 3])> = Vec::new();
-        for m in &self.mobs {
-            if m.alive() && m.on_ground {
-                standing.push((Who::Mob(m.id), [m.position.x, m.position.y, m.position.z]));
-            }
-        }
+        let mut standing = std::mem::take(&mut self.sculk.standing);
+        standing.clear();
+        standing.extend(
+            self.mobs
+                .iter()
+                .filter(|m| m.alive() && m.on_ground)
+                .map(|m| (Who::Mob(m.id), [m.position.x, m.position.y, m.position.z])),
+        );
         self.sculk_stand_on(&standing);
+        self.sculk.standing = standing;
     }
     /// `stepOn` for the player in place: the host, or a guest swapped in
     /// (`guest_server_tick`), as a server has no player of its own.
@@ -2052,17 +2112,21 @@ impl Game<'_> {
         // Dropped items are entities too: Entity.applyEffectsFromBlocks, from
         // ItemEntity.tick, so only for the items in entity-ticking chunks.
         let ticking = self.entity_ticking_area();
-        let items: Vec<[f64; 3]> = self
-            .dropped
-            .iter()
-            .filter(|i| {
-                i.on_ground && ticking(i.position.x.floor() as i32, i.position.z.floor() as i32)
-            })
-            .map(|i| [i.position.x, i.position.y, i.position.z])
-            .collect();
-        for at in items {
+        let mut spots = std::mem::take(&mut self.sculk.item_spots);
+        spots.clear();
+        spots.extend(
+            self.dropped
+                .iter()
+                .filter(|i| {
+                    i.on_ground
+                        && ticking(i.position.x.floor() as i32, i.position.z.floor() as i32)
+                })
+                .map(|i| [i.position.x, i.position.y, i.position.z]),
+        );
+        for at in spots.drain(..) {
             self.step_on_redstone_ore(at, false, false);
         }
+        self.sculk.item_spots = spots;
     }
 
     /// `Entity.checkFallDamage` for item movement: retain a fall across an
@@ -2251,50 +2315,48 @@ impl Game<'_> {
     }
 
     pub(super) fn tick_mob_sculk_events(&mut self) {
-        let snapshot: Vec<(
-            u32,
-            [f64; 3],
-            bool,
-            bool,
-            Species,
-            u64,
-            Option<u32>,
-            u32,
-            bool,
-        )> = self
-            .mobs
-            .iter()
-            .filter(|m| m.alive())
-            .map(|m| {
-                (
-                    m.id,
-                    [m.position.x, m.position.y, m.position.z],
-                    m.on_ground,
-                    m.fluids.in_water,
-                    m.species(),
-                    m.combat.damage_count(),
-                    m.extra.mount,
-                    m.age,
-                    m.species() == Species::Bat && horizon_client::mobs::bat::resting(m),
-                )
-            })
-            .collect();
-        let mut by_id = FxHashMap::default();
-        for (i, m) in self.mobs.iter().enumerate() {
-            by_id.entry(m.id).or_insert(i);
-        }
-        let listeners = self
-            .mobs
-            .iter()
-            .enumerate()
-            .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
-            .map(|(i, m)| (i, m.id))
-            .collect();
-        self.sculk.mob_slots = Some(MobSlots {
-            by_id,
-            listeners,
-            next_entity: self.next_entity,
+        // The snapshot and the slot maps are scratch held on the state: they
+        // hold every mob, and rebuilding (and freeing) them each tick cost
+        // visible allocations in a base full of animals.
+        let mut snapshot = std::mem::take(&mut self.sculk.mob_snapshot);
+        snapshot.clear();
+        snapshot.extend(
+            self.mobs
+                .iter()
+                .filter(|m| m.alive())
+                .map(|m| {
+                    (
+                        m.id,
+                        [m.position.x, m.position.y, m.position.z],
+                        m.on_ground,
+                        m.fluids.in_water,
+                        m.species(),
+                        m.combat.damage_count(),
+                        m.extra.mount,
+                        m.age,
+                        m.species() == Species::Bat && horizon_client::mobs::bat::resting(m),
+                    )
+                }),
+        );
+        let mut slots = self.sculk.mob_slots_scratch.take().unwrap_or(MobSlots {
+            by_id: FxHashMap::default(),
+            listeners: Vec::new(),
+            next_entity: 0,
         });
+        slots.by_id.clear();
+        for (i, m) in self.mobs.iter().enumerate() {
+            slots.by_id.entry(m.id).or_insert(i);
+        }
+        slots.listeners.clear();
+        slots.listeners.extend(
+            self.mobs
+                .iter()
+                .enumerate()
+                .filter(|(_, m)| matches!(m.species(), Species::Warden | Species::Allay))
+                .map(|(i, m)| (i, m.id)),
+        );
+        slots.next_entity = self.next_entity;
+        self.sculk.mob_slots = Some(slots);
         // Steps, landings, splashes, flaps and stepping on redstone ore come
         // from the mob's own tick (Entity.move, LivingEntity.aiStep's
         // applyEffectsFromBlocks), which ServerLevel.tick runs only in
@@ -2303,7 +2365,7 @@ impl Game<'_> {
         // mobs tick). Damage and mounting are raised by `hurt` and
         // `startRiding`, ticking or not.
         let ticking = self.entity_ticking_area();
-        for (id, at, on_ground, in_water, species, damaged, vehicle, age, resting) in snapshot {
+        for (id, at, on_ground, in_water, species, damaged, vehicle, age, resting) in snapshot.drain(..) {
             let ticked = self.creatures.ticked.contains(&id)
                 || ticking(at[0].floor() as i32, at[2].floor() as i32);
             if on_ground && ticked {
@@ -2366,8 +2428,15 @@ impl Game<'_> {
                 }
             }
         }
-        self.sculk.mob_slots = None;
-        let alive: FxHashSet<u32> = self.mobs.iter().map(|m| m.id).collect();
+        if let Some(mut slots) = self.sculk.mob_slots.take() {
+            slots.by_id.clear();
+            slots.listeners.clear();
+            self.sculk.mob_slots_scratch = Some(slots);
+        }
+        self.sculk.mob_snapshot = snapshot;
+        let mut alive = std::mem::take(&mut self.sculk.alive_ids);
+        alive.clear();
+        alive.extend(self.mobs.iter().map(|m| m.id));
         self.sculk.damaged.retain(|id, _| alive.contains(id));
         self.sculk.steps.retain(|who, _| match who {
             Who::Player => true,
@@ -2377,6 +2446,7 @@ impl Game<'_> {
             Who::Player => true,
             Who::Mob(id) => alive.contains(id),
         });
+        self.sculk.alive_ids = alive;
     }
     /// Where the vehicle `id` stands: a mob, boat, minecart or cushion.
     fn vehicle_position(&mut self, id: u32) -> Option<[f64; 3]> {

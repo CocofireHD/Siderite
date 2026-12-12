@@ -1306,12 +1306,15 @@ impl Game<'_> {
         // yet (the first tick after a load, a fresh spawn) or has moved since
         // would be pushed out of a ladder or scaffolding. Refreshed here, from
         // where each mob stands now, before the snapshot others push it by.
-        let climbing: Vec<bool> = {
+        let climbing: Vec<(bool, Option<([i32; 3], u32, u32, bool)>)> = {
             let w = self.mob_world_base(&[]);
-            self.mobs.iter().map(|m| m.on_climbable(&w)).collect()
+            self.mobs.iter().map(|m| m.climbable_value(&w)).collect()
         };
-        for (m, climbing) in self.mobs.iter_mut().zip(climbing) {
+        for (m, (climbing, key)) in self.mobs.iter_mut().zip(climbing) {
             m.on_climbable = climbing;
+            if let Some(key) = key {
+                m.climbable_key = key;
+            }
         }
         let mut snapshot = std::mem::take(&mut self.creatures.seen_buf);
         snapshot.extend(self.mobs.iter().map(|m| seen(m, uuid, self.items())));

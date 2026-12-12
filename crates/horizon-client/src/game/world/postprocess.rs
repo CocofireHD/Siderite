@@ -13,15 +13,21 @@ const POSTPROCESS_FLAGS: i32 = 276;
 
 impl Game<'_> {
     pub(super) fn postprocess_chunks(&mut self) -> Result<()> {
+        // Only the columns generation marked (the chunk map's pending set,
+        // kept at insert/remove) can have marks: scanning every resident
+        // column each tick cost a measurable slice of the tick on a Pi
+        // carrying thousands of chunks.
+        if !self.world.chunks.has_postprocess_pending() {
+            return Ok(());
+        }
         let mut ready: Vec<(i32, i32)> = self
             .world
             .chunks
-            .iter()
-            .filter(|(_, c)| c.lit && !c.postprocess.is_empty())
-            .map(|(k, _)| *k)
-            .filter(|&(x, z)| {
-                (-1..=1)
-                    .all(|dz| (-1..=1).all(|dx| self.world.chunks.contains_key(&(x + dx, z + dz))))
+            .postprocess_pending_keys()
+            .into_iter()
+            .filter(|&key| {
+                self.world.chunks.get_chunk(key.0, key.1).is_some_and(|c| c.lit)
+                    && self.world.chunks.surrounded(key)
             })
             .collect();
         if ready.is_empty() {
@@ -39,6 +45,7 @@ impl Game<'_> {
             }) else {
                 continue;
             };
+            self.world.chunks.clear_postprocess_pending(&key);
             self.with_level(|b, level, ticks| {
                 for [x, y, z] in marks {
                     let pos = BlockPos::new(x, y, z);

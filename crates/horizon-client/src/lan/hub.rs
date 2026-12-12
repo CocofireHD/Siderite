@@ -424,6 +424,11 @@ pub struct Hub {
     /// The `player_movement_check` and `elytra_movement_check` game rules,
     /// set by the game before each tick.
     pub movement_checks: (bool, bool),
+    /// When the previous `poll` ran, and how many nominal client ticks it
+    /// spanned (`move_credit`): a server tick that itself took 300 ms
+    /// legitimately batches six client moves into one processing pass.
+    last_poll_at: Option<std::time::Instant>,
+    move_credit: i32,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
     /// The chat filter, when `server.toml` turns it on (dedicated servers).
@@ -517,6 +522,10 @@ pub struct Hub {
     pub synced: Vec<(i32, i32)>,
     /// What one tick of entity tracking sends each guest, kept between ticks.
     entity_out: Vec<Vec<super::Body>>,
+    /// The guest states `track_entities` builds each tick, kept so the Vec's
+    /// backing store (hundreds of EntityStates) is not allocated and zeroed
+    /// every tick.
+    track_all: Vec<EntityState>,
     /// Each placed guest's entities gone this tick, where they were last sent (only while the
     /// prediction records).
     entity_gone: Vec<Vec<[f64; 3]>>,
@@ -853,6 +862,8 @@ impl Hub {
             reduced_debug_info: false,
             limited_crafting: false,
             movement_checks: (true, true),
+            last_poll_at: None,
+            move_credit: 1,
             anticheat: None,
             chat_filter: None,
             far: None,
@@ -886,6 +897,7 @@ impl Hub {
             fresh_joined: Default::default(),
             synced: Vec::new(),
             entity_out: Vec::new(),
+            track_all: Vec::new(),
             entity_gone: Vec::new(),
             mod_commands: (serde_json::Value::Null, None),
             selector_tokens: Vec::new(),
@@ -2418,6 +2430,16 @@ impl Hub {
     /// packets queued for its own level's pass.
     pub fn poll(&mut self, ctx: &mut TickCtx) -> Vec<HostEvent> {
         self.ticks += 1;
+        let now = std::time::Instant::now();
+        if let Some(last) = self.last_poll_at.replace(now) {
+            let tick_ms = if ctx.tick_rate > 0.0 {
+                1000.0 / f64::from(ctx.tick_rate)
+            } else {
+                50.0
+            };
+            let spanned = now.duration_since(last).as_secs_f64() * 1000.0 / tick_ms;
+            self.move_credit = (spanned.floor() as i32).max(1);
+        }
         self.end_refreshes();
         if !self.pending_logouts.is_empty() {
             self.pending_logouts
@@ -3590,13 +3612,16 @@ impl Hub {
 
     /// All entities as one client sees them: the world's and the other players.
     pub(in crate::lan) fn track_entities(&mut self, ctx: &mut TickCtx) {
-        let mut all: Vec<EntityState> = Vec::with_capacity(ctx.entities.len() + self.guests.len());
+        let mut all = std::mem::take(&mut self.track_all);
+        all.clear();
+        all.reserve(ctx.entities.len() + self.guests.len());
         let modified_particles =
             mod_api::__private::listened(mod_api::HookId::EffectParticleModification);
         let placed: Vec<usize> = (0..self.guests.len())
             .filter(|&i| self.here(&self.guests[i]) && self.guests[i].body_present())
             .collect();
-        let guest_states: Vec<_> = placed
+        all.extend(
+            placed
             .into_iter()
             .map(|i| {
                 let equipment = self.guest_equipment(i);
@@ -3633,8 +3658,7 @@ impl Hub {
                 shoulder_meta(&mut state, g.shoulders);
                 state
             })
-            .collect();
-        all.extend(guest_states);
+        );
         let mut entities: Vec<&EntityState> = all.iter().chain(ctx.entities).collect();
         // ChunkMap.tick: the level's entities, once for all its players.
         let mut level = self
@@ -3701,6 +3725,7 @@ impl Hub {
         self.entity_gone = gone;
         self.entity_out = outs;
         self.send_view_entities(views);
+        self.track_all = all;
         self.entities.insert(self.config.dimension.clone(), level);
     }
 
@@ -4783,6 +4808,7 @@ impl Hub {
         events: &mut Vec<HostEvent>,
     ) {
         let (frozen, (check, elytra_check)) = (self.ticking.1, self.movement_checks);
+        let move_credit = self.move_credit;
         let to = [
             to[0].clamp(-3.0E7, 3.0E7),
             to[1].clamp(-2.0E7, 2.0E7),
@@ -4812,7 +4838,17 @@ impl Hub {
                 g.received_moves += 1;
                 let mut packets = g.received_moves - g.known_moves;
                 if packets > 5 {
-                    packets = 1;
+                    // Vanilla collapses a batch of more than five packets to
+                    // one, assuming the server ticks at its nominal rate so
+                    // at most one move per tick arrives. A server whose tick
+                    // itself took longer (chunk generation on a Raspberry
+                    // Pi) legitimately batches several client ticks into one
+                    // pass, and a fast flyer covering more than ten blocks in
+                    // that span was teleported back every burst. Credit the
+                    // batch with the nominal client ticks the elapsed server
+                    // tick spanned, never more than the packets that arrived:
+                    // a burst sent within one tick still counts once.
+                    packets = packets.min(move_credit.max(1));
                 }
                 // shouldCheckPlayerMovement (never the single-player owner).
                 if !owner && check && (!g.fall_flying || elytra_check) {

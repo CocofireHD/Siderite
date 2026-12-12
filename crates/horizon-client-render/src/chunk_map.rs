@@ -113,6 +113,10 @@ pub struct ChunkMap {
     recent_deltas: VecDeque<(u64, ChunkMembershipDelta)>,
     /// The resident chunks generation has not placed its animals in yet.
     fresh: FxHashSet<Key>,
+    /// Columns whose chunk carries generation postprocessing marks
+    /// (`Chunk.postprocess` non-empty at insert): `postprocess_chunks` reads
+    /// only these instead of scanning every resident column each tick.
+    postprocess_pending: FxHashSet<Key>,
     attachment_observer: Option<Arc<dyn AttachmentObserver>>,
     /// For each column, how many of the 3×3 columns around it (itself
     /// included) are resident; absent when none is. `surrounded` asks one
@@ -143,6 +147,7 @@ impl Default for ChunkMap {
             min_valid_revision: revision,
             recent_deltas: VecDeque::new(),
             fresh: FxHashSet::default(),
+            postprocess_pending: FxHashSet::default(),
             attachment_observer: None,
             near: FxHashMap::default(),
             identity: next_revision(),
@@ -461,6 +466,11 @@ impl ChunkMap {
         } else {
             self.fresh.remove(&key);
         }
+        if chunk.postprocess.is_empty() {
+            self.postprocess_pending.remove(&key);
+        } else {
+            self.postprocess_pending.insert(key);
+        }
         let cached = Arc::clone(&chunk);
         let previous = self.columns.insert(key, chunk);
         if previous.is_none() {
@@ -511,6 +521,7 @@ impl ChunkMap {
         if previous.is_some() {
             self.touch(*key);
             self.fresh.remove(key);
+            self.postprocess_pending.remove(key);
             if !removed_from_grid {
                 self.grid_missing -= 1;
             }
@@ -539,6 +550,7 @@ impl ChunkMap {
             self.unload_attachments();
             self.columns.clear();
             self.fresh.clear();
+            self.postprocess_pending.clear();
             self.near.clear();
             if self.grid.len() > 4096 {
                 self.grid = Box::new([]);
@@ -581,6 +593,19 @@ impl ChunkMap {
     }
     pub fn remove_fresh(&mut self, key: &Key) {
         self.fresh.remove(key);
+    }
+    /// Whether any resident column carries postprocessing marks.
+    #[inline]
+    pub fn has_postprocess_pending(&self) -> bool {
+        !self.postprocess_pending.is_empty()
+    }
+    /// The columns carrying postprocessing marks, in no particular order.
+    pub fn postprocess_pending_keys(&self) -> Vec<Key> {
+        self.postprocess_pending.iter().copied().collect()
+    }
+    /// Drop `key` from the pending set (its marks were just taken).
+    pub fn clear_postprocess_pending(&mut self, key: &Key) {
+        self.postprocess_pending.remove(key);
     }
     pub fn get_mut(&mut self, key: &Key) -> Option<&mut Arc<Chunk>> {
         let chunk = self.columns.get_mut(key)?;
@@ -914,6 +939,34 @@ mod tests {
         let cleared = map.membership_revision();
         map = ChunkMap::default();
         assert_ne!(cleared, map.membership_revision());
+    }
+
+    #[test]
+    fn postprocess_pending_tracks_marked_columns() {
+        fn marked(x: i32, z: i32) -> Arc<Chunk> {
+            let mut chunk = Chunk::empty(x, z);
+            chunk.postprocess.push([x * 16, 64, z * 16]);
+            Arc::new(chunk)
+        }
+        let mut map = ChunkMap::default();
+        assert!(!map.has_postprocess_pending());
+        map.insert((0, 0), marked(0, 0));
+        map.insert((1, 0), Arc::new(Chunk::empty(1, 0)));
+        assert!(map.has_postprocess_pending());
+        assert_eq!(map.postprocess_pending_keys(), [(0, 0)]);
+        // Replacing with a clean chunk clears the mark.
+        map.insert((0, 0), Arc::new(Chunk::empty(0, 0)));
+        assert!(!map.has_postprocess_pending());
+        // Taking the marks (postprocess_chunks) clears it too.
+        map.insert((0, 0), marked(0, 0));
+        map.clear_postprocess_pending(&(0, 0));
+        assert!(!map.has_postprocess_pending());
+        map.insert((2, 0), marked(2, 0));
+        map.remove(&(2, 0));
+        assert!(!map.has_postprocess_pending());
+        map.insert((3, 0), marked(3, 0));
+        map.clear();
+        assert!(!map.has_postprocess_pending());
     }
 
     /// The deltas' kinds, checking the ring answers in revision order.

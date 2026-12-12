@@ -521,6 +521,15 @@ pub struct Items {
     pub registry_order: Vec<Arc<str>>,
     /// Block tag name (without '#') -> member block names.
     pub block_tags: HashMap<String, HashSet<String>>,
+    /// `minecraft:climbable` members copied out of `block_tags`, and
+    /// `minecraft:can_glide_through`: `LivingEntity.onClimbable` asks for
+    /// these two per mob per tick, and one set lookup beats two SipHash map
+    /// walks. Rebuilt wherever `block_tags` is replaced (`load`,
+    /// `tags_only`, `set_tags`, `with_tags`); `None` on a hand-built table
+    /// falls back to `block_tags`.
+    pub climbable_blocks: Option<HashSet<String>>,
+    /// `minecraft:can_glide_through` members, as `climbable_blocks`.
+    pub glide_through_blocks: Option<HashSet<String>>,
     pub item_tags: HashMap<String, HashSet<String>>,
     /// Fluid tag name -> member fluid names (`minecraft:water` holds `minecraft:water` and
     /// `minecraft:flowing_water`).
@@ -561,6 +570,7 @@ impl Items {
                 .into_iter()
                 .map(|(name, members)| (name, members.into_iter().collect()))
                 .collect();
+            items.refresh_climbable_sets();
         }
         if let Some(tags) = item_tags {
             items.item_tags = tags
@@ -1193,6 +1203,15 @@ impl Items {
         let enchantments = Arc::new(crate::enchant::Enchantments::load_with(
             root, overlay, defaults,
         )?);
+        let block_tags = load_tags(root, "block", overlay)?;
+        let climbable_blocks = block_tags
+            .get("minecraft:climbable")
+            .cloned()
+            .unwrap_or_default();
+        let glide_through_blocks = block_tags
+            .get("minecraft:can_glide_through")
+            .cloned()
+            .unwrap_or_default();
         Ok(Self {
             items,
             block_items: Default::default(),
@@ -1205,7 +1224,9 @@ impl Items {
             mob_visibility,
             order,
             registry_order,
-            block_tags: load_tags(root, "block", overlay)?,
+            block_tags,
+            climbable_blocks: Some(climbable_blocks),
+            glide_through_blocks: Some(glide_through_blocks),
             item_tags: load_tags(root, "item", overlay)?,
             fluid_tags: load_tags(root, "fluid", overlay)?,
             item_tag_order: load_tag_lists(root, "item", overlay)?,
@@ -1272,6 +1293,8 @@ impl Items {
             order: Vec::new(),
             registry_order: Vec::new(),
             block_tags: HashMap::new(),
+            climbable_blocks: None,
+            glide_through_blocks: None,
             item_tags: HashMap::new(),
             fluid_tags: HashMap::new(),
             item_tag_order: HashMap::new(),
@@ -1308,6 +1331,24 @@ impl Items {
             .map(|(tag, members)| (tag.clone(), members.iter().cloned().collect()))
             .collect();
         *order = tags;
+        if matches!(registry, TagRegistry::Block) {
+            self.refresh_climbable_sets();
+        }
+    }
+    /// Rebuild the climbable/glide-through copies from `block_tags`.
+    fn refresh_climbable_sets(&mut self) {
+        self.climbable_blocks = Some(
+            self.block_tags
+                .get("minecraft:climbable")
+                .cloned()
+                .unwrap_or_default(),
+        );
+        self.glide_through_blocks = Some(
+            self.block_tags
+                .get("minecraft:can_glide_through")
+                .cloned()
+                .unwrap_or_default(),
+        );
     }
     /// Whether `block` is in the block tag `tag` (`minecraft:fire`, no `#`).
     pub fn block_in_tag(&self, tag: &str, block: &str) -> bool {
@@ -4053,6 +4094,42 @@ mod tests {
         assert_eq!(roll("test:inline"), ["minecraft:diamond 1"]);
         // `test:loop` is already rolling: its own entry adds nothing.
         assert_eq!(roll("test:loop"), ["minecraft:stick 1"]);
+    }
+
+    /// The climbable/glide-through copies follow `block_tags` replacements:
+    /// built by `set_tags`, absent on a hand-built table, untouched by item tags.
+    #[test]
+    fn climbable_sets_follow_block_tag_replacements() {
+        let mut items = Items::empty();
+        assert!(items.climbable_blocks.is_none());
+        let tags = HashMap::from([
+            (
+                "minecraft:climbable".to_owned(),
+                vec!["minecraft:ladder".to_owned(), "minecraft:vine".to_owned()],
+            ),
+            (
+                "minecraft:can_glide_through".to_owned(),
+                vec!["minecraft:vine".to_owned()],
+            ),
+        ]);
+        items.set_tags(TagRegistry::Block, tags.clone());
+        let climbable = items.climbable_blocks.as_ref().unwrap();
+        assert!(climbable.contains("minecraft:ladder"), "{climbable:?}");
+        assert!(climbable.contains("minecraft:vine"), "{climbable:?}");
+        assert!(!climbable.contains("minecraft:stone"), "{climbable:?}");
+        assert!(
+            items
+                .glide_through_blocks
+                .as_ref()
+                .unwrap()
+                .contains("minecraft:vine")
+        );
+        // Replacing the block tags again replaces the copies.
+        items.set_tags(TagRegistry::Block, HashMap::new());
+        assert!(items.climbable_blocks.as_ref().unwrap().is_empty());
+        // Item tags do not touch them.
+        items.set_tags(TagRegistry::Item, tags);
+        assert!(items.climbable_blocks.as_ref().unwrap().is_empty());
     }
 
     /// `TagEntry`: with `expand` the tag entry is one choice per item in the

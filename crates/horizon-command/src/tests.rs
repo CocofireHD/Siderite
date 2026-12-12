@@ -390,6 +390,42 @@ fn tps_session_commands_keep_their_permissions_out_of_the_parity_tree() {
     }
 }
 #[test]
+fn ping_session_command_is_everyones_and_out_of_the_parity_tree() {
+    let rules = horizon_client_core::gamerules::RuleRegistry::vanilla();
+    let session = vanilla::session_dispatcher(&rules, &[]);
+    assert!(vanilla::dispatcher().find("ping").is_none());
+    assert!(vanilla::release_dispatcher().find("ping").is_none());
+    for permission in 0..=4 {
+        let mut registry = reg();
+        registry.permission = permission;
+        // `/ping` reports tab-list pings: everyone's, bare or naming players.
+        let parse = session.parse("ping", &registry);
+        assert_eq!(
+            parse.executable().unwrap().1,
+            "ping",
+            "ping at {permission}"
+        );
+        // Naming a player works for everyone; a selector is vanilla's
+        // permission-2 rule (EntityArgument), as everywhere.
+        let parse = session.parse("ping Steve", &registry);
+        assert_eq!(
+            parse.executable().unwrap().1,
+            "ping",
+            "ping Steve at {permission}"
+        );
+        let parse = session.parse("ping @a", &registry);
+        if permission < 2 {
+            assert!(parse.executable().is_err(), "ping @a at {permission}");
+        } else {
+            assert_eq!(
+                parse.executable().unwrap().1,
+                "ping",
+                "ping @a at {permission}"
+            );
+        }
+    }
+}
+#[test]
 fn session_dispatchers_respect_feature_flags() {
     let first = horizon_client_core::gamerules::RuleRegistry::vanilla();
     let second = horizon_client_core::gamerules::RuleRegistry::vanilla();

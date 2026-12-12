@@ -638,6 +638,7 @@ pub(crate) fn session_tree(
         tree.executes(node, id);
     }
     tps_commands(&mut tree, 0);
+    ping_command(&mut tree, 0);
     tree
 }
 /// The permission `/tps` asks for, and for naming other players with
@@ -657,6 +658,16 @@ fn tps_commands(d: &mut Dispatcher, root: usize) {
     let targets = d.argument(bar, "targets", PLAYERS);
     d.requires_execution(targets, TPS_PERMISSION);
     d.executes(targets, "tpsbar");
+}
+/// `/ping [target]`: always on Horizon's servers (Purpur's ping readout).
+/// The bare form reports the source player's own ping; naming players
+/// reports theirs. Ping is public in vanilla's tab list, so no permission
+/// gates either form.
+fn ping_command(d: &mut Dispatcher, root: usize) {
+    let ping = d.literal(root, "ping");
+    d.executes(ping, "ping");
+    let target = d.argument(ping, "target", PLAYERS);
+    d.executes(target, "ping");
 }
 /// Whether this process is a dedicated server, whose tree has the dedicated
 /// commands (`/op`, `/ban`, `/whitelist`...). Single player's server thread

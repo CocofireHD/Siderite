@@ -71,6 +71,16 @@ pub(super) fn with_session_tools(extra: &Value) -> Value {
         "type":"literal", "executable":true,
         "permissions":{"type":"require", "permission":{"level":"admins"}}
     });
+    // `/ping` for everyone, bare or naming players (`with_session_tools`):
+    // the tab list already shows every ping, so nothing is gated.
+    root["children"]["ping"] = serde_json::json!({
+        "type":"literal", "executable":true,
+        "children": {"target": {
+            "type": "argument", "parser": "minecraft:entity",
+            "properties": {"amount": "multiple", "type": "players"},
+            "executable": true
+        }}
+    });
     root["children"]["tpsbar"] = serde_json::json!({
         "type":"literal", "executable":true,
         "children": {"targets": {

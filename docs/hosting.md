@@ -400,7 +400,10 @@ Horizon also always offers Purpur's server-health pair, on single-player, LAN an
 average and p50/p95/p99 over the last 100 ticks, each value coloured by health. `/tpsbar` toggles a boss
 bar for the player who runs it, showing the 1-minute TPS, the MSPT average and their own ping (filled by
 the headroom left in the tick budget, coloured by the TPS tier, refreshed once a second); an operator
-may toggle it for other players with `/tpsbar @a`. The bar is a session toggle only: it is not saved and
+may toggle it for other players with `/tpsbar @a`. Beside the pair, `/ping` (everyone) reports a player's
+ping in milliseconds -- the smoothed keep-alive round trip the tab list already shows -- coloured green
+up to 100 ms, yellow to 250 ms, red beyond: `/ping` for your own, `/ping <player>` for theirs (the
+player in place, in single player, reads 0 ms). The bar is a session toggle only: it is not saved and
 goes away when the player disconnects.
 To let only the Horizon client join, set `horizon-clients-only = true` under `[properties]` (off by default).
 Other clients are turned away while they connect with "This server is for the Horizon client:
