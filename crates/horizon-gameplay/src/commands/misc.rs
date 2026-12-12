@@ -250,8 +250,11 @@ pub fn tps(host: &mut dyn MiscHost, _ctx: &Context) -> R<i32> {
         )
     };
     let value = |v: f32| Text::colored(format_fixed(f64::from(v), 2), tps_color(v));
-    host.feedback_unbroadcast(Text::translate(
+    // A fallback beside every key: the source may be a vanilla client, whose
+    // language has no `horizon.` keys and would show the raw key.
+    host.feedback_unbroadcast(Text::translate_with_fallback(
         "horizon.tps.tps",
+        "TPS from last 1m, 5m, 15m: %s, %s, %s",
         &[value(one), value(five), value(fifteen)],
     ));
     let color = mspt_color(average as f64 / 1e6);
@@ -259,7 +262,11 @@ pub fn tps(host: &mut dyn MiscHost, _ctx: &Context) -> R<i32> {
     let p50 = Text::colored(host.millis(p50), color);
     let p95 = Text::colored(host.millis(p95), color);
     let p99 = Text::colored(host.millis(p99), color);
-    host.feedback_unbroadcast(Text::translate("horizon.tps.mspt", &[avg, p50, p95, p99]));
+    host.feedback_unbroadcast(Text::translate_with_fallback(
+        "horizon.tps.mspt",
+        "MSPT: %s avg, %s p50, %s p95, %s p99",
+        &[avg, p50, p95, p99],
+    ));
     Ok(one as i32)
 }
 

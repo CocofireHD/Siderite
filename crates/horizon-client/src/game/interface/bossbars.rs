@@ -807,14 +807,19 @@ impl Game<'_> {
                 continue;
             };
             let uuid = horizon_client::lan::playerdata::ints_uuid(ints);
-            let key = if self.bosses.tpsbars.remove(&uuid) {
+            let (key, fallback) = if self.bosses.tpsbars.remove(&uuid) {
                 self.bosses.tpsbar_last.remove(&uuid);
-                "horizon.tpsbar.disabled"
+                ("horizon.tpsbar.disabled", "TPS bar hidden from %s")
             } else {
                 self.bosses.tpsbars.insert(uuid);
-                "horizon.tpsbar.enabled"
+                ("horizon.tpsbar.enabled", "TPS bar shown to %s")
             };
-            self.feedback(Text::translate(key, &[self.target_name(*t)]));
+            // With a fallback: a vanilla client has no `horizon.` keys.
+            self.feedback(Text::translate_with_fallback(
+                key,
+                fallback,
+                &[self.target_name(*t)],
+            ));
             toggled += 1;
         }
         if toggled == 0 {
@@ -847,8 +852,9 @@ impl Game<'_> {
         // budget. The bar colour follows the TPS tiers (`COLORS` order:
         // red, green, yellow at 2, 3, 4).
         let budget_ms = (self.clock.tick_duration().as_secs_f64() * 1000.0).max(1.0);
-        let name = Text::translate(
+        let name = Text::translate_with_fallback(
             "horizon.tpsbar.title",
+            "TPS: %s MSPT: %s ms Ping: %s ms",
             &[
                 Text::colored(
                     horizon_core::java_number::format_fixed(f64::from(tps), 1),
@@ -1071,6 +1077,17 @@ pub(super) mod audience_tests {
             assert_eq!(
                 game.bosses.sent_state(uuid, super::tpsbar_uuid()),
                 Some((1.0, 2, 0, false, false, false))
+            );
+            // The title a viewer reads is the formatted text, never the key:
+            // a client without the key (vanilla) gets the fallback template.
+            let shown = game
+                .boss_overlay
+                .bars(horizon_client::boss_overlay::now_millis());
+            assert_eq!(shown.len(), 1);
+            assert!(
+                shown[0].name.plain().starts_with("TPS:"),
+                "{}",
+                shown[0].name.plain()
             );
 
             game.bosses.tpsbars.remove(&uuid);
