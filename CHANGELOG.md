@@ -1,5 +1,22 @@
 # Changelog
 
+## 0.1.3 - 2026-12-12
+
+- Bugfix-only upstream sync (#13): 199 upstream bug, fix, parity and security
+  cherry-picks for server code (2026-12-01 to 2026-12-11), plus Siderite's own
+  potion-id repair, parallel natural spawning (on by default), tick-budget
+  chunk-admission pacing and bounded autosaves.
+- Riders and standers on a happy ghast are no longer kicked after a few
+  seconds for "flying" (#15).
+- No more false lagbacks at fast flight on slow servers (#16): a batch of
+  move packets is now credited with the client ticks the elapsed server tick
+  spanned, and moves stopped by blocks in chunks the server has not sent to
+  the player yet are accepted instead of teleported back.
+- New `/ping [player]` command (#16), like Purpur's, beside `/tps`: it reports
+  the smoothed keep-alive round trip, coloured by `ping_color`.
+- Less tick work (#16): chunk postprocessing, climbable checks, sculk events
+  and entity tracking no longer rescan everything each tick.
+
 ## 0.1.2 - 2026-12-12
 
 - Linux aarch64 server archive (`siderite-server-linux-aarch64.tar.gz`) built alongside x86_64 in CI.
