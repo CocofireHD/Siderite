@@ -25,6 +25,7 @@ pub trait HttpServerHost {
     /// without a user name or password, `HostNotAllowed` for a host or port the admin did not list, and `TooMany`
     /// with `MAX_PENDING_HTTP` requests of the mod still waiting or the server's requests all in flight. Only a
     /// request that was started is answered, never in the tick it was made; the answer is dropped with the world.
+    /// Not on wasm: HttpTicket does not cross to wasm.
     #[access(WorldOnly)]
     fn http_get(&mut self, url: &str, token: u64) -> Result<HttpTicket, HttpRefusal>;
 }
