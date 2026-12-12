@@ -1,5 +1,16 @@
 # Changelog
 
+## 0.1.1 - 2026-12-12
+
+- Automatic updates: at startup (and then every 6 hours) the server checks for a newer signed
+  release and, while `updates.auto_download` is on in `server.toml` (the default), downloads it,
+  backs up the world and restarts the game on it as soon as no players are online, going back to
+  the old release by itself if the new game doesn't come up. Set it to `false` to only be told.
+  Update downloads come from the upstream horizon-rust/horizon releases.
+- Purpur-style `/tps` and `/tpsbar` on every server kind (integrated, LAN host, dedicated).
+- A thrown ender pearl now holds its chunk while its owner is online.
+- A hoglin sinks through lava instead of bobbing at its surface.
+
 ## 0.1.0 - 2026-12-07
 
 The first public release of Siderite, the server-only build of this fork.
