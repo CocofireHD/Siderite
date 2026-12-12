@@ -30,3 +30,30 @@ jobs:
           path: |
             dist/
             siderite-server-linux-x86_64.tar.gz
+
+  build-arm:
+    runs-on: ubuntu-24.04-arm
+    steps:
+      - uses: actions/checkout@v7
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - name: Build the server, the headless engine and the preparer
+        run: |
+          cargo build --release -p horizon-server
+          cargo build --release -p horizon-game --no-default-features --bin horizon-client
+          cargo build --release -p horizon-prepare
+      - name: Server CLI answers
+        run: ./target/release/horizon-server --help
+      - name: Package
+        run: |
+          mkdir -p dist
+          cp target/release/horizon-server dist/
+          cp target/release/horizon-client dist/horizon-engine
+          cp target/release/horizon-prepare dist/
+          tar -czf siderite-server-linux-aarch64.tar.gz -C dist horizon-server horizon-engine
+      - uses: actions/upload-artifact@v7
+        with:
+          name: siderite-linux-aarch64
+          path: |
+            dist/
+            siderite-server-linux-aarch64.tar.gz
