@@ -341,7 +341,6 @@ impl VanillaTerrain {
         preset: &str,
         dimension: &str,
     ) -> crate::Result<Self> {
-        let flat = generator.is_flat();
         let TerrainResources {
             data: _,
             dir,
@@ -429,7 +428,7 @@ impl VanillaTerrain {
             dimension: dimension.to_owned(),
             last_proto: std::sync::atomic::AtomicU64::new(0),
             created: std::time::Instant::now(),
-            flat,
+            flat: false,
             mod_terrain: false,
         })
     }
