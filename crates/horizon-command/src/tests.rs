@@ -506,11 +506,13 @@ fn commands_need_allow_commands() {
         .collect();
     // Commands.java with CommandSelection.INTEGRATED: seed and version need no
     // level (a dedicated server's tree: a_dedicated_server_keeps_seed_and_version_for_game_masters).
+    // Horizon's own `/tpsbar` needs none either: without targets it only ever
+    // toggles the executor's own bar.
     assert_eq!(
         root,
         [
-            "help", "list", "me", "msg", "random", "seed", "teammsg", "tell", "tm", "trigger",
-            "version", "w"
+            "help", "list", "me", "msg", "random", "seed", "teammsg", "tell", "tm", "tpsbar",
+            "trigger", "version", "w"
         ]
     );
 }
@@ -1057,6 +1059,23 @@ fn horizon_commands_are_off_unless_the_server_turns_them_on() {
         );
     }
 }
+#[test]
+fn tps_commands_are_on_the_game_trees_but_not_the_parity_one() {
+    // The parity dispatcher stays vanilla's; the trees the game runs carry
+    // Horizon's `/tps` and `/tpsbar` always (unlike the gated `/pregen`).
+    assert!(vanilla::dispatcher().find("tps").is_none());
+    assert!(vanilla::dispatcher().find("tpsbar").is_none());
+    let d = vanilla::game_dispatcher();
+    for line in ["tps", "tpsbar", "tpsbar @a"] {
+        let parse = d.parse(line, &reg());
+        assert_eq!(
+            parse.executable().unwrap().1,
+            line.split(' ').next().unwrap(),
+            "{line}"
+        );
+    }
+}
+
 /// `run` on a dedicated server's tree.
 fn run_dedicated(input: &str) -> CmdResult<(String, Vec<String>)> {
     let reg = reg();
@@ -1305,7 +1324,8 @@ fn a_dedicated_server_keeps_seed_and_version_for_game_masters() {
             assert_eq!(
                 root_commands(server, 0),
                 [
-                    "help", "list", "me", "msg", "random", "teammsg", "tell", "tm", "trigger", "w"
+                    "help", "list", "me", "msg", "random", "teammsg", "tell", "tm", "tpsbar",
+                    "trigger", "w"
                 ]
             );
             let gm = root_commands(server, 2);

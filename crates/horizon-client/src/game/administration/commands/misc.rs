@@ -21,6 +21,10 @@ impl Game<'_> {
     pub(super) fn cmd_tick(&mut self, id: &str, ctx: &Context) -> R<i32> {
         horizon_gameplay::commands::misc::tick(self, id, ctx)
     }
+    /// `/tps`: TPS over the last 1, 5 and 15 minutes and the MSPT, over the game clock.
+    pub(super) fn cmd_tps(&mut self, ctx: &Context) -> R<i32> {
+        horizon_gameplay::commands::misc::tps(self, ctx)
+    }
     /// The report `/tick sprint` prints when a sprint ends. Each caller then
     /// runs `on_tick_rate_changed`, as `ServerTickRateManager.finishTickSprint` does.
     pub(in crate::game) fn sprint_report(&mut self, report: &SprintReport) {

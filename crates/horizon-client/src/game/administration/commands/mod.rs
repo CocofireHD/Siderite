@@ -1173,6 +1173,7 @@ impl Game<'_> {
             "teammsg" => self.cmd_teammsg(ctx),
             id if id.starts_with("stopwatch.") => self.cmd_stopwatch(id, ctx),
             id if id.starts_with("tick.") => self.cmd_tick(id, ctx),
+            "tps" => self.cmd_tps(ctx),
             id if id.starts_with("random.") => self.cmd_random(id, ctx),
             "function" => self.cmd_function(ctx),
             "return.value" | "return.fail" => self.cmd_return(id, ctx),
@@ -1180,6 +1181,7 @@ impl Game<'_> {
             "reload" => self.cmd_reload(),
             id if id.starts_with("datapack.") => self.cmd_datapack(id, ctx),
             id if id.starts_with("bossbar.") => self.cmd_bossbar(id, ctx),
+            "tpsbar" => self.cmd_tpsbar(ctx),
             id if id.starts_with("data.") => self.cmd_data(id, ctx),
             id if id.starts_with("tag.") => self.cmd_tag(id, ctx),
             id if id.starts_with("scoreboard.")

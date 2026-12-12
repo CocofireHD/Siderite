@@ -4,9 +4,10 @@ use horizon_client::{
     clock::{FixedStep, SprintReport},
     command::{Arg, Context},
     stopwatches::Stopwatches,
-    text::Text,
+    text::{GREEN, RED, Text, YELLOW},
 };
 use horizon_core::java_number::format_fixed;
+use std::time::Duration;
 
 /// What `/stopwatch` and `/tick` need from the game.
 pub trait MiscHost: CommandHost {
@@ -198,5 +199,84 @@ pub fn tick(host: &mut dyn MiscHost, id: &str, ctx: &Context) -> R<i32> {
             host.feedback(t("commands.tick.step.stop.success", &[]));
             Ok(1)
         }
+    }
+}
+
+/// The colour of a TPS value, in Purpur's tiers: green from 19, yellow from
+/// 15, red below.
+pub fn tps_color(tps: f32) -> u32 {
+    if tps >= 19.0 {
+        GREEN
+    } else if tps >= 15.0 {
+        YELLOW
+    } else {
+        RED
+    }
+}
+
+/// The colour of an MSPT value against the 50 ms tick budget: green to half
+/// of it, yellow to the whole, red past it.
+pub fn mspt_color(mspt_ms: f64) -> u32 {
+    if mspt_ms <= 25.0 {
+        GREEN
+    } else if mspt_ms <= 50.0 {
+        YELLOW
+    } else {
+        RED
+    }
+}
+
+/// `/tps` (Purpur's pair with `/tpsbar`): TPS over the last 1, 5 and 15
+/// minutes, then the MSPT `/tick query` reports. Like it, nothing is
+/// broadcast to the operators.
+pub fn tps(host: &mut dyn MiscHost, _ctx: &Context) -> R<i32> {
+    let (one, five, fifteen, average, p50, p95, p99) = {
+        let clock = host.tick_clock();
+        let samples = clock.sorted_samples();
+        let at = |q: f32| {
+            samples
+                .get(((samples.len() as f32 * q) as usize).min(samples.len().saturating_sub(1)))
+                .copied()
+                .unwrap_or(0)
+        };
+        (
+            clock.tps(Duration::from_secs(60)),
+            clock.tps(Duration::from_secs(300)),
+            clock.tps(Duration::from_secs(900)),
+            clock.average_nanos(),
+            at(0.5),
+            at(0.95),
+            at(0.99),
+        )
+    };
+    let value = |v: f32| Text::colored(format_fixed(f64::from(v), 2), tps_color(v));
+    host.feedback_unbroadcast(Text::translate(
+        "horizon.tps.tps",
+        &[value(one), value(five), value(fifteen)],
+    ));
+    let color = mspt_color(average as f64 / 1e6);
+    let avg = Text::colored(host.millis(average), color);
+    let p50 = Text::colored(host.millis(p50), color);
+    let p95 = Text::colored(host.millis(p95), color);
+    let p99 = Text::colored(host.millis(p99), color);
+    host.feedback_unbroadcast(Text::translate("horizon.tps.mspt", &[avg, p50, p95, p99]));
+    Ok(one as i32)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{GREEN, RED, YELLOW, mspt_color, tps_color};
+
+    #[test]
+    fn health_colours_follow_the_tps_and_mspt_tiers() {
+        assert_eq!(tps_color(20.0), GREEN);
+        assert_eq!(tps_color(19.0), GREEN);
+        assert_eq!(tps_color(18.9), YELLOW);
+        assert_eq!(tps_color(15.0), YELLOW);
+        assert_eq!(tps_color(14.9), RED);
+        assert_eq!(mspt_color(25.0), GREEN);
+        assert_eq!(mspt_color(25.1), YELLOW);
+        assert_eq!(mspt_color(50.0), YELLOW);
+        assert_eq!(mspt_color(50.1), RED);
     }
 }

@@ -316,6 +316,9 @@ pub struct FixedStep {
     tick_times: [i64; SAMPLES],
     aggregated: i64,
     tick_count: i64,
+    /// When each recent tick finished, for the ticks-per-second `/tps` and
+    /// the TPS bar report. Kept for fifteen minutes.
+    tick_ends: std::collections::VecDeque<std::time::Instant>,
     /// A server's client: its level's tick rate only slows the timer down
     /// (`Minecraft.getTickTargetMillis`), since the server runs the ticks.
     client: bool,
@@ -349,6 +352,7 @@ impl FixedStep {
             tick_times: [0; SAMPLES],
             aggregated: 0,
             tick_count: 0,
+            tick_ends: std::collections::VecDeque::new(),
             client: false,
             step_changes: 0,
             step_requested: 0,
@@ -550,6 +554,9 @@ impl FixedStep {
     /// Record how long a tick took (`MinecraftServer.tickServer` bookkeeping
     /// and `endTickWork`).
     pub fn record(&mut self, took: std::time::Duration) {
+        self.record_at(took, std::time::Instant::now());
+    }
+    fn record_at(&mut self, took: std::time::Duration, at: std::time::Instant) {
         let took = took.as_nanos() as i64;
         let index = (self.tick_count % SAMPLES as i64) as usize;
         self.aggregated -= self.tick_times[index];
@@ -559,6 +566,40 @@ impl FixedStep {
         if self.sprint_checked {
             let end = self.now_ns() + took;
             self.manager.end_tick_work(end);
+        }
+        self.tick_ends.push_back(at);
+        // Fifteen minutes of ticks, and never more than a million ends however
+        // fast `/tick rate` is set.
+        let horizon = at.checked_sub(std::time::Duration::from_secs(900));
+        while self.tick_ends.len() > 1_000_000
+            || horizon.is_some_and(|h| self.tick_ends.front().is_some_and(|f| *f < h))
+        {
+            self.tick_ends.pop_front();
+        }
+    }
+    /// Ticks per second over the last `window` (the `/tps` figures): the ticks
+    /// that finished inside it, over the part of it the server has been up.
+    pub fn tps(&self, window: std::time::Duration) -> f32 {
+        self.tps_at(window, std::time::Instant::now())
+    }
+    fn tps_at(&self, window: std::time::Duration, now: std::time::Instant) -> f32 {
+        if self.tick_ends.len() < 2 {
+            return 0.0;
+        }
+        let start = now.checked_sub(window).unwrap_or(now);
+        let count = self
+            .tick_ends
+            .iter()
+            .filter(|&&t| t > start && t <= now)
+            .count();
+        let age = now
+            .duration_since(*self.tick_ends.front().expect("two ticks"))
+            .as_secs_f64();
+        let span = age.min(window.as_secs_f64());
+        if count < 2 || span <= 0.0 {
+            0.0
+        } else {
+            count as f32 / span as f32
         }
     }
     /// `getAverageTickTimeNanos`.
@@ -581,6 +622,31 @@ impl FixedStep {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn tps_counts_recorded_ticks_over_each_window() {
+        let now = std::time::Instant::now();
+        let mut clock = FixedStep::default();
+        assert_eq!(
+            clock.tps_at(std::time::Duration::from_secs(60), now),
+            0.0,
+            "no ticks recorded"
+        );
+        // One tick every 50 ms for ten seconds: 20 TPS over every window,
+        // each measured over the ten seconds the server has been up.
+        for i in 0..200 {
+            clock.record_at(
+                std::time::Duration::from_millis(1),
+                now - std::time::Duration::from_millis((200 - i) * 50),
+            );
+        }
+        let minute = clock.tps_at(std::time::Duration::from_secs(60), now);
+        let five = clock.tps_at(std::time::Duration::from_secs(300), now);
+        let last_five = clock.tps_at(std::time::Duration::from_secs(5), now);
+        assert!((minute - 20.0).abs() < 1.0, "1m window: {minute}");
+        assert!((five - 20.0).abs() < 1.0, "5m window: {five}");
+        assert!((last_five - 20.0).abs() < 1.0, "5s window: {last_five}");
+    }
 
     /// `tick_times` lists the durations by `tick % 100`, not oldest first: the 101st tick
     /// overwrites index 0.

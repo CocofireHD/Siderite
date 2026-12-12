@@ -624,6 +624,7 @@ pub(crate) fn session_tree(
         features.iter().any(|f| f == MINECART_IMPROVEMENTS),
         registry,
     );
+    server_commands(&mut tree, 0);
     if horizon {
         horizon_commands(&mut tree, 0);
     }
@@ -690,20 +691,17 @@ pub(crate) fn game_tree_with(
     static TREES: [std::sync::OnceLock<Dispatcher>; 16] =
         [const { std::sync::OnceLock::new() }; 16];
     let supervised = dedicated && supervised;
-    match (dev, horizon, dedicated) {
-        (true, false, false) => dispatcher(),
-        (false, false, false) => release_dispatcher(),
-        _ => TREES[tree_slot(dev, horizon, dedicated, supervised)].get_or_init(|| {
-            let mut d = build_for(dev, dedicated);
-            if horizon {
-                horizon_commands(&mut d, 0);
-            }
-            if supervised {
-                supervised_commands(&mut d, 0);
-            }
-            d
-        }),
-    }
+    TREES[tree_slot(dev, horizon, dedicated, supervised)].get_or_init(|| {
+        let mut d = build_for(dev, dedicated);
+        server_commands(&mut d, 0);
+        if horizon {
+            horizon_commands(&mut d, 0);
+        }
+        if supervised {
+            supervised_commands(&mut d, 0);
+        }
+        d
+    })
 }
 /// `/restart`: only on a dedicated server `horizon-server` runs. It saves and stops like `/stop`, and the
 /// supervisor starts the game again (docs/hosting.md). The same permission level as `/stop`.
@@ -712,6 +710,21 @@ fn supervised_commands(d: &mut Dispatcher, root: usize) {
     let restart = d.literal(root, "restart");
     d.requires(restart, OWNERS);
     d.executes(restart, "restart");
+}
+/// Horizon's own server commands, on every game tree: `/tps` and `/tpsbar`,
+/// Purpur's pair. They stay out of [`build_for_features`], so the parity
+/// trees (`dispatcher`, `release_dispatcher`) remain vanilla's. `/tps` reads
+/// the same tick times as `/tick query`, so it takes the same permission;
+/// `/tpsbar` may be used on yourself by anyone, and on others only with it.
+fn server_commands(d: &mut Dispatcher, root: usize) {
+    let tps = d.literal(root, "tps");
+    d.requires(tps, super::tree_misc::ADMINS);
+    d.executes(tps, "tps");
+    let tpsbar = d.literal(root, "tpsbar");
+    d.executes(tpsbar, "tpsbar");
+    let targets = d.argument(tpsbar, "targets", PLAYERS);
+    d.requires(targets, super::tree_misc::ADMINS);
+    d.executes(targets, "tpsbar");
 }
 /// Commands vanilla doesn't have, after its own: `/pregen`
 /// (docs/pregeneration.md).

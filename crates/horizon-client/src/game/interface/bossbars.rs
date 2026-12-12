@@ -27,6 +27,12 @@ pub(super) struct BossState {
     sent: HashMap<u128, HashMap<u128, Offer>>,
     /// The last custom name of the fight dragon.
     dragon_name: Option<Tag>,
+    /// The viewers who turned their TPS bar on (`/tpsbar`), by viewer UUID.
+    /// Session-only, like a Bukkit boss bar: not saved with the world.
+    tpsbars: HashSet<u128>,
+    /// Each viewer's TPS bar offer as last built, and when (millis): rebuilt
+    /// at most once a second.
+    tpsbar_last: HashMap<u128, (u128, Offer)>,
 }
 
 impl BossState {
@@ -501,6 +507,7 @@ impl Game<'_> {
     /// and live Wither mobs.
     fn has_boss_bar_sources(&self) -> bool {
         !self.bosses.bars.bars.is_empty()
+            || !self.bosses.tpsbars.is_empty()
             || self.dimension_type().has_ender_dragon_fight
             || (self.dim == Dim::Overworld && !self.raiding.raids.map.is_empty())
             || self
@@ -525,9 +532,14 @@ impl Game<'_> {
         let viewers = self.boss_viewers();
         let live: HashSet<u128> = viewers.iter().map(|v| v.uuid).collect();
         self.bosses.sent.retain(|id, _| live.contains(id));
+        self.bosses.tpsbars.retain(|id| live.contains(id));
+        self.bosses.tpsbar_last.retain(|id, _| live.contains(id));
         let mut packets = Vec::new();
         for viewer in &viewers {
-            let desired = self.boss_events_for(viewer);
+            let mut desired = self.boss_events_for(viewer);
+            if self.bosses.tpsbars.contains(&viewer.uuid) {
+                desired.push(self.tpsbar_offer(viewer, now));
+            }
             for event in self.diff_boss_events(viewer, desired) {
                 if viewer.local {
                     self.boss_overlay.apply(&event, now);
@@ -586,6 +598,7 @@ impl Game<'_> {
                 local: true,
                 conn: None,
                 view_chunks: self.settings.render_distance,
+                ping: 0,
             });
         }
         if let Some(host) = &self.lan {
@@ -607,6 +620,7 @@ impl Game<'_> {
                     local: false,
                     conn: Some(g.conn),
                     view_chunks: g.view_distance,
+                    ping: g.latency.load(std::sync::atomic::Ordering::Relaxed),
                 });
             }
         }
@@ -772,6 +786,106 @@ impl Game<'_> {
     pub(super) fn apply_boss_event(&mut self, packet: &play::BossEvent) {
         self.boss_overlay.apply(packet, boss_overlay::now_millis());
     }
+
+    /// `/tpsbar [<targets>]`: toggle the TPS bar for each player, yourself
+    /// when no target is given (Purpur's command). The bar itself is one
+    /// more offer in [`Self::publish_boss_bars`].
+    pub(super) fn cmd_tpsbar(&mut self, ctx: &Context) -> R<i32> {
+        if ctx.get("targets").is_none() {
+            let entity = match self.command_source {
+                Some(s) => s.entity,
+                None => Some(Target::Player),
+            };
+            if entity.is_none() {
+                return Err(err("permissions.requires.entity", &[]));
+            }
+        }
+        let targets = self.entities(ctx, "targets", true)?;
+        let mut toggled = 0;
+        for t in &targets {
+            let Some(ints) = self.player_target_uuid(*t) else {
+                continue;
+            };
+            let uuid = horizon_client::lan::playerdata::ints_uuid(ints);
+            let key = if self.bosses.tpsbars.remove(&uuid) {
+                self.bosses.tpsbar_last.remove(&uuid);
+                "horizon.tpsbar.disabled"
+            } else {
+                self.bosses.tpsbars.insert(uuid);
+                "horizon.tpsbar.enabled"
+            };
+            self.feedback(Text::translate(key, &[self.target_name(*t)]));
+            toggled += 1;
+        }
+        if toggled == 0 {
+            return Err(err("permissions.requires.entity", &[]));
+        }
+        self.publish_boss_bars();
+        Ok(toggled)
+    }
+
+    /// The TPS bar offer for `viewer`. Rebuilt at most once a second: the
+    /// offer just built is reused between rebuilds, so the title does not
+    /// change (and no packet is sent) on every tick.
+    fn tpsbar_offer(&mut self, viewer: &Viewer, now: u128) -> Offer {
+        if let Some((at, offer)) = self.bosses.tpsbar_last.get(&viewer.uuid)
+            && now.saturating_sub(*at) < 1_000
+        {
+            return offer.clone();
+        }
+        let offer = self.build_tpsbar_offer(viewer);
+        self.bosses
+            .tpsbar_last
+            .insert(viewer.uuid, (now, offer.clone()));
+        offer
+    }
+
+    fn build_tpsbar_offer(&self, viewer: &Viewer) -> Offer {
+        let tps = self.clock.tps(std::time::Duration::from_secs(60));
+        let avg_ms = self.clock.average_nanos() as f64 / 1e6;
+        // Purpur's default fill mode: the average tick time against the tick
+        // budget. The bar colour follows the TPS tiers (`COLORS` order:
+        // red, green, yellow at 2, 3, 4).
+        let budget_ms = (self.clock.tick_duration().as_secs_f64() * 1000.0).max(1.0);
+        let name = Text::translate(
+            "horizon.tpsbar.title",
+            &[
+                Text::colored(
+                    horizon_core::java_number::format_fixed(f64::from(tps), 1),
+                    horizon_gameplay::commands::misc::tps_color(tps),
+                ),
+                Text::colored(
+                    horizon_core::java_number::format_fixed(avg_ms, 1),
+                    horizon_gameplay::commands::misc::mspt_color(avg_ms),
+                ),
+                Text::literal(viewer.ping.to_string()),
+            ],
+        );
+        Offer {
+            id: tpsbar_uuid(),
+            name: json_to_tag(&name.component()),
+            progress: (1.0 - avg_ms / budget_ms).clamp(0.0, 1.0) as f32,
+            color: if tps >= 19.0 {
+                3
+            } else if tps >= 15.0 {
+                4
+            } else {
+                2
+            },
+            overlay: 0,
+            darken: false,
+            music: false,
+            fog: false,
+            scope: Scope::Global,
+        }
+    }
+}
+
+/// Horizon's TPS bar (`/tpsbar`): one boss event per viewer who turned it
+/// on, named from the tick clock.
+const TPSBAR_ID: &str = "horizon:tpsbar";
+fn tpsbar_uuid() -> u128 {
+    bossbar::stable_uuid(TPSBAR_ID)
 }
 
 fn translate_tag(key: &str) -> Tag {
@@ -804,8 +918,11 @@ struct Viewer {
     local: bool,
     conn: Option<u32>,
     view_chunks: i32,
+    /// The viewer's round trip in milliseconds, for the TPS bar's title.
+    ping: i32,
 }
 /// A boss event as one viewer should see it, and as it was last sent.
+#[derive(Clone)]
 struct Offer {
     id: u128,
     name: Tag,
@@ -933,6 +1050,33 @@ pub(super) mod audience_tests {
                 });
             },
         );
+    }
+
+    #[test]
+    fn tpsbar_offer_follows_the_toggle() {
+        use horizon_client::motion::PlayerMotion;
+        use horizon_core::geometry::Vec3;
+
+        super::super::native_entity_refs::tests::with_game(|game| {
+            game.player =
+                Some(PlayerMotion::new(game.motion, Vec3::new(0.5, 64.0, 0.5)).unwrap());
+            let ints = game.level.player_uuid.unwrap_or_else(|| game.acting_uuid());
+            let uuid = horizon_client::lan::playerdata::ints_uuid(ints);
+            assert_eq!(game.bosses.sent_state(uuid, super::tpsbar_uuid()), None);
+
+            game.bosses.tpsbars.insert(uuid);
+            game.publish_boss_bars();
+            // A fresh clock has recorded no tick and averaged no tick time:
+            // a full bar in the low tier's red.
+            assert_eq!(
+                game.bosses.sent_state(uuid, super::tpsbar_uuid()),
+                Some((1.0, 2, 0, false, false, false))
+            );
+
+            game.bosses.tpsbars.remove(&uuid);
+            game.publish_boss_bars();
+            assert_eq!(game.bosses.sent_state(uuid, super::tpsbar_uuid()), None);
+        });
     }
 
     #[test]
