@@ -32,9 +32,7 @@ fn enter(id: &str, velocity: Vec3, w: &MobWorld, types: &crate::mobs::MobTypes) 
     };
     for event in &events {
         match event {
-            MobEvent::Sound(name, _, volume, _) | MobEvent::SourcedSound(name, _, _, volume, _) => {
-                entry.sound = Some((*name, *volume))
-            }
+            MobEvent::Sound(name, _, volume, _) => entry.sound = Some((*name, *volume)),
             MobEvent::GameEvent {
                 event, at, source, ..
             } => entry.event = Some((*event, *at, *source)),

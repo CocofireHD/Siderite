@@ -841,12 +841,7 @@ fn the_look_packs_entity_stage_draws_horizons_entities() {
     let rows = n.div_ceil(WIDTH);
     let source = {
         let stage = look_stage(StageKind::Entity);
-        super::native_entity::shader_source(
-            &stage.source,
-            horizon_shader_api::Fog::Engine,
-            true,
-            false,
-        )
+        super::native_entity::shader_source(&stage.source, horizon_shader_api::Fog::Engine, true)
     };
     let source = source
         + &grid_point(rows)

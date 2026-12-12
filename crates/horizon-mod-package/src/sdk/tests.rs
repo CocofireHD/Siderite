@@ -334,7 +334,6 @@ fn asset_names_state_kind_target_and_side() {
             "build-data.tar.xz",
             Some((Kind::BuildData, Codec::Xz, None, None)),
         ),
-        ("calls.json", Some((Kind::Calls, Codec::None, None, None))),
         (
             "runtime-aarch64-apple-darwin.tar.xz",
             Some((

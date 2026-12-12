@@ -162,7 +162,6 @@ impl LevelAccess for Cells {
                     pos,
                     event: "minecraft:jukebox_stop_play",
                     state: Some(old),
-                    sourceless: true,
                 });
                 self.events.push(LevelEvent::LevelEvent {
                     id: 1011,

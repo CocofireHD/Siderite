@@ -1,7 +1,5 @@
 #![cfg(unix)]
 
-mod kept_sdk;
-
 use horizon_mod_package::{Manifest, internals::ListedInternal};
 use std::{
     fs,
@@ -38,14 +36,15 @@ impl Fixture {
             text.push_str("[[native.module]]\nid='ported'\nfile='game.rs'\nname='ported_level'\nsource='src/ported.rs'\n");
         }
         fs::write(root.join("horizon-mod.toml"), text).unwrap();
-        let catalog = if modules {
-            root.join("module-catalog")
+        let catalog = root.join(if modules {
+            "module-catalog".to_owned()
         } else {
-            let entry = root.join(format!(".horizon/cache/{}", "a".repeat(40)));
-            fs::create_dir_all(&entry).unwrap();
-            kept_sdk::keep_index(&entry, &"a".repeat(40))
-        };
+            format!(".horizon/cache/{}/build-data", "a".repeat(40))
+        });
         fs::create_dir_all(&catalog).unwrap();
+        if !modules {
+            fs::write(catalog.parent().unwrap().join("build"), "a".repeat(40)).unwrap();
+        }
         let build = serde_json::json!({"commit": "a".repeat(40)});
         fs::write(catalog.join("internals.json"), serde_json::json!({"schema": 1, "build": build, "internals": [{
             "path": METHOD, "kind": "method", "signature": "impl PortedGame { fn tick(&mut self) -> u32 }", "hash": HASH,
@@ -67,8 +66,6 @@ impl Fixture {
             .current_dir(&self.root)
             .env("HORIZON_LAUNCHER", &self.launcher)
             .env("HORIZON_SDK_BASE", self.root.join("no-sdk"))
-            .env(kept_sdk::trusted_key().0, kept_sdk::trusted_key().1)
-            .env("HORIZON_HOME", self.root.join("home"))
             .output()
             .unwrap();
         assert!(

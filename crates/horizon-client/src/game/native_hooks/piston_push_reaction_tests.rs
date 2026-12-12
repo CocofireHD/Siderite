@@ -511,7 +511,6 @@ fn piston_push_reaction_real_block_entity_payload_lifecycle() {
             });
             let mut slots = vec![None; 27];
             slots[4] = Some(ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
                 item: "minecraft:diamond".into(),
                 count: 7,
                 damage: 0,

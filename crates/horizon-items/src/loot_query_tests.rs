@@ -121,7 +121,6 @@ fn queried_context_and_ability_reach_native_adapter() {
     );
     let stack = || {
         super::loot_of(&ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
             item: Arc::from("minecraft:stick"),
             count: 3,
             damage: 0,
@@ -155,7 +154,6 @@ fn queried_context_and_ability_reach_native_adapter() {
             );
             let query = Rc::new(query);
             let held = tool.map(|item| ItemStack {
-                stack_id: horizon_core::provenance::StackId::NONE,
                 item: Arc::from(item),
                 count: 1,
                 damage: 0,
@@ -184,7 +182,6 @@ fn queried_context_and_ability_reach_native_adapter() {
         (Some("test:deny"), 0),
     ] {
         let held = tool.map(|item| ItemStack {
-            stack_id: horizon_core::provenance::StackId::NONE,
             item: Arc::from(item),
             count: 1,
             damage: 0,
@@ -224,7 +221,6 @@ fn queried_context_and_ability_reach_native_adapter() {
         assert_eq!(OBSERVED_ABILITY.with(|v| v.take()), None);
     }
     let empty_shears = ItemStack {
-        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from("minecraft:shears"),
         count: 0,
         damage: 0,
@@ -336,7 +332,6 @@ fn queried_ability_tags_use_prepared_item_sets() {
     let guard = json!({"type":"neoforge:can_item_perform_ability","ability":"sword_sweep"});
     let props = horizon_world::chunk::BlockProperties::new();
     let tool = ItemStack {
-        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from("minecraft:diamond_sword"),
         count: 1,
         damage: 0,

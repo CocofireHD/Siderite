@@ -23,7 +23,12 @@ fn table(id: &str, slots: &[&str], effect: bool) -> Enchantments {
         .unwrap()
 }
 
-fn repair_with(id: &str, chest: bool, table: &Enchantments, mods: mod_api::Mods) -> (u32, u32) {
+fn repair_with(
+    id: &str,
+    chest: bool,
+    table: &Enchantments,
+    mods: mod_api::Mods,
+) -> (u32, u32) {
     mod_platform::testing::with_mods(mods, || {
         let mut result = None;
         crate::game::native_entity_refs::tests::with_game(|game| {
@@ -47,8 +52,8 @@ fn repair_with(id: &str, chest: bool, table: &Enchantments, mods: mod_api::Mods)
                 .stage_world_tables(&packs, false, &resources)
                 .unwrap()
                 .0;
-            let stations = &mut game.world_tables.as_mut().unwrap().stations;
-            std::sync::Arc::make_mut(stations).enchantments = std::sync::Arc::new(table.clone());
+            game.world_tables.as_mut().unwrap().stations.enchantments =
+                std::sync::Arc::new(table.clone());
             let mut stack = ItemStack::new(
                 if chest {
                     "minecraft:diamond_chestplate"
@@ -165,11 +170,7 @@ struct ZeroRepair;
 
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for ZeroRepair {
-    fn player_item_mend(
-        &self,
-        _: &mut dyn mod_api::ServerHost,
-        event: &mut mod_api::PlayerItemMendEvent<'_>,
-    ) {
+    fn player_item_mend(&self, _: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerItemMendEvent<'_>) {
         event.repair = 0;
     }
 }

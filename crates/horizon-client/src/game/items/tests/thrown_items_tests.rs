@@ -86,7 +86,6 @@ fn a_death_scatter_takes_the_throwers_random_not_the_levels() {
             player: None,
             source: None,
             recently_hit: false,
-            mint: None,
         },
     );
     let thrown = game.dropped.first().expect("the stack was thrown");

@@ -1972,7 +1972,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-cosmetics"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "base64",
  "glam",
@@ -1980,13 +1980,12 @@ dependencies = [
  "png",
  "serde",
  "serde_json",
- "sha1",
  "ureq",
 ]
 
 [[package]]
 name = "horizon-dualsense"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "cpal",
  "hidapi",
@@ -2003,7 +2002,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-friends"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "chacha20poly1305",
  "getrandom 0.3.4",
@@ -2036,7 +2035,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-game-discovery"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "horizon-mod-source",
  "proc-macro2",
@@ -2308,7 +2307,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-narrator"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "libloading",
  "log",
@@ -2391,7 +2390,7 @@ dependencies = [
 
 [[package]]
 name = "horizon-polytone"
-version = "0.1.0"
+version = "0.1.1"
 dependencies = [
  "log",
  "regex",
