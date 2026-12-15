@@ -2191,6 +2191,70 @@ fn a_server_client_glides_until_the_servers_flag_clears() {
     );
 }
 
+/// #18: lava must not block a glide. Vanilla's `Player.tryToStartFallFlying`
+/// requires `!isInLiquid()` and `LivingEntity.travel` prefers
+/// `travelInFluid` over `travelFallFlying`, so opening and keeping a glide in
+/// lava here is a deliberate divergence; water keeps the vanilla block.
+#[test]
+#[ignore = "daily"]
+fn lava_does_not_block_a_glide_but_water_blocks_its_start() {
+    let Some(v) = crate::test_fixtures::vanilla() else {
+        return;
+    };
+    let (assets, render, binding, resources) = (&v.assets, &v.render, &v.collision, &v.motion);
+    for fluid in ["minecraft:lava", "minecraft:water"] {
+        let mut scene = World::test_scene(assets, render, 2).unwrap();
+        let state = assets.registry.default_state(fluid).unwrap();
+        for x in 19..=21 {
+            for y in 3..=7 {
+                for z in 19..=21 {
+                    scene.set(x, y, z, state).unwrap();
+                }
+            }
+        }
+        let mut player = PlayerMotion::new(resources, Vec3::new(20.5, 5.0, 20.5)).unwrap();
+        player.glider = true;
+        player.ground.on_ground = false;
+        let mut w = MotionWorld {
+            tag_items: None,
+            block_registries: None,
+            loop_context: crate::test_resources::server_loop_context(),
+            damage_hooks: &crate::health::DamageHooks::NONE,
+            entities: &[],
+            player: &mut player,
+            scene: &mut scene,
+            assets,
+            collision_binding: binding,
+            resources,
+            health: &resources.health,
+        };
+        // A jump press while airborne in the fluid.
+        w.player_movement_tick([0.0, 0.0], true).unwrap();
+        if fluid == "minecraft:lava" {
+            assert!(w.player.is_in_lava(), "setup: the player is in lava");
+            assert!(w.player.fall_flying, "a jump in lava starts a glide");
+            // The next tick, travelling fast along +x (looking along +x):
+            // glide travel keeps the speed, lava travel would halve it.
+            w.player.velocity = Vec3::new(1.2, 0.0, 0.0);
+            w.player.yaw = -90.0;
+            w.player.pitch = 0.0;
+            w.player_movement_tick([0.0, 0.0], false).unwrap();
+            assert!(w.player.fall_flying, "the glide goes on in lava");
+            assert!(
+                w.player.velocity.x > 0.9,
+                "glide travel, not lava drag: {:?}",
+                w.player.velocity
+            );
+        } else {
+            assert!(
+                w.player.fluids.was_touching_water,
+                "setup: the player is in water"
+            );
+            assert!(!w.player.fall_flying, "water still blocks the glide start");
+        }
+    }
+}
+
 #[test]
 #[ignore = "daily"]
 fn resident_water_and_lava_are_not_treated_as_air() {

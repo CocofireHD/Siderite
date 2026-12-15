@@ -1158,13 +1158,14 @@ impl MotionWorld<'_, '_, '_> {
             self.player.fall_flying = false;
         }
         // Player.tryToStartFallFlying (canGlide: airborne, not flying, a glider;
-        // never from inside a liquid).
+        // never from inside water). Lava deliberately does not block the start
+        // (#18): a deliberate divergence from vanilla's `!isInLiquid()`, so an
+        // elytra can be opened while swimming in lava as it can be flown into.
         let can_glide = self.player.glider
             && !self.player.ground.on_ground
             && !self.player.flying
             && self.player.status.levitation.is_none()
-            && !self.player.fluids.was_touching_water
-            && !self.player.is_in_lava();
+            && !self.player.fluids.was_touching_water;
         // LocalPlayer.aiStep: `!onClimbable()` before tryToStartFallFlying.
         if jumping
             && !toggled
@@ -1757,7 +1758,8 @@ impl MotionWorld<'_, '_, '_> {
             .is_some_and(|s| self.resources.soul_speed_blocks.contains(&s.name)))
     }
     /// Player.travel: swim steering, then LivingEntity.travel (fluids first,
-    /// then gliding, then air), keeping 0.6 of the vertical speed while flying.
+    /// then gliding, then air; lava excepted for a glide, #18), keeping 0.6 of
+    /// the vertical speed while flying.
     fn player_travel(&mut self, input: Vec3) -> Result<()> {
         // The player's one physical move this tick goes through the move gate
         // (arismoko/horizon#2414): whichever travel branch runs, `move_self` arms the gate it
@@ -1780,8 +1782,13 @@ impl MotionWorld<'_, '_, '_> {
             }
         }
         let flying_y = self.player.flying.then_some(self.player.velocity.y);
+        // LivingEntity.travel prefers travelInFluid over travelFallFlying.
+        // Water keeps that vanilla preference; lava does not (#18, the same
+        // deliberate divergence as the glide start): a glide that flies into
+        // lava keeps gliding instead of dropping into lava travel.
         if !self.player.flying
-            && (self.player.fluids.was_touching_water || self.player.is_in_lava())
+            && (self.player.fluids.was_touching_water
+                || (self.player.is_in_lava() && !self.player.fall_flying))
         {
             horizon_world::living_fluid::travel_in_fluid(self, &mut gate, input)?;
         } else if self.player.fall_flying {
