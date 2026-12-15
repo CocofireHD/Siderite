@@ -41,17 +41,18 @@ impl Game<'_> {
             return;
         };
         let start = !g.fall_flying && self.guest_can_glide(conn) == Some(true);
-        let in_liquid = self
+        // Water bars the start; lava does not (#18, as in motion.rs).
+        let in_water = self
             .as_guest(conn, |game| {
                 game.player
                     .as_ref()
-                    .is_some_and(|p| p.fluids.was_touching_water || p.is_in_lava())
+                    .is_some_and(|p| p.fluids.was_touching_water)
             })
             .unwrap_or(true);
         let mut changed = None;
         if let Some(host) = self.lan.as_mut() {
             let _ = host.hub.update_guest(conn, |g| {
-                let gliding = start && !in_liquid;
+                let gliding = start && !in_water;
                 if g.fall_flying != gliding {
                     g.fall_flying = gliding;
                     changed = Some((g.uuid, g.name.clone(), gliding));
