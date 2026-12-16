@@ -8,6 +8,9 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[path = "saving/batch.rs"]
+mod batch;
+
 pub(super) struct ClosingSave {
     pub quit: bool,
     close: bool,
@@ -487,10 +490,7 @@ impl Game<'_> {
             }
         }
         let mut keys: Vec<_> = self.world.modified.iter().copied().collect();
-        // The same chunk order whichever way the set iterates, so passes are reproducible.
-        keys.sort_unstable();
-        let more = cap.is_some_and(|cap| keys.len() > cap);
-        keys.truncate(cap.unwrap_or(usize::MAX));
+        let more = batch::save_batch(&mut keys, cap);
         self.save.save_attachments(&self.world.attachments)?;
         for key in &keys {
             self.world.modified.remove(key);
