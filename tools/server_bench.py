@@ -133,9 +133,14 @@ def horizon_bench_config(text, max_view_distance):
 def copy_benchmark_world(source, directory):
     """Copy an offline fixture, never open it in a server or follow its symlinks."""
     if source is not None:
+        destination = directory / 'world'
+        if destination.resolve().is_relative_to(source.resolve()):
+            raise ValueError('benchmark output cannot be inside the source world')
+
         def ignore(folder, names):
             return [name for name in names if name == 'session.lock' or (Path(folder) / name).is_symlink()]
-        shutil.copytree(source, directory / 'world', ignore=ignore)
+
+        shutil.copytree(source, destination, ignore=ignore)
 
 
 def cpu_seconds(text):
@@ -856,10 +861,14 @@ def parse_args(argv=None):
         parser.error('--world-from and --max-view-distance require --servers horizon')
     if args.world_from is not None:
         args.world_from = args.world_from.resolve()
+        benchmark_root = (lab.LOCAL / 'server-bench').resolve()
+        report = (args.out or benchmark_root / 'report.json').resolve()
         if (not (args.world_from / 'level.dat').is_file()
                 or (args.world_from / 'level.dat').is_symlink()
-                or args.world_from.is_relative_to((lab.LOCAL / 'server-bench').resolve())):
-            parser.error('--world-from must be a world snapshot outside the benchmark output directory')
+                or args.world_from.is_relative_to(benchmark_root)
+                or benchmark_root.is_relative_to(args.world_from)
+                or report.is_relative_to(args.world_from)):
+            parser.error('--world-from must be a world snapshot separate from the benchmark output')
     return args
 
 
