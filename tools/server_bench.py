@@ -105,11 +105,16 @@ PROPERTIES = {
 
 def benchmark_properties(args):
     """The actual distances and seed, shared by setup and the JSON report."""
-    return dict(PROPERTIES, **{
+    properties = dict(PROPERTIES, **{
         'level-seed': str(args.seed),
         'view-distance': str(args.view_distance),
         'simulation-distance': str(args.simulation_distance),
     })
+    if args.world_from is not None:
+        # The benchmark disables authentication. Never expose a copied world
+        # on a LAN interface; server import maps server-ip to [server].bind.
+        properties['server-ip'] = '127.0.0.1'
+    return properties
 
 
 def horizon_bench_config(text, max_view_distance):
@@ -603,10 +608,17 @@ def explore_metrics(window):
     a, b = first.get('explore_progress', []), last.get('explore_progress', [])
     if elapsed <= 0 or not a or len(a) != len(b):
         return {}
-    speeds = [(end - start) / elapsed for start, end in zip(a, b)]
-    result = {'explore_blocks_per_second': {
-        'mean': round(statistics.fmean(speeds), 2), 'min': round(min(speeds), 2),
-    }}
+    old_relocations = first.get('explore_relocations')
+    new_relocations = last.get('explore_relocations')
+    if old_relocations is None or new_relocations is None:
+        result = {'explore_speed_unavailable': 'bot did not report relocation counters'}
+    elif old_relocations != new_relocations or len(old_relocations) != len(a):
+        result = {'explore_speed_unavailable': 'a relocation or delayed correction crossed the measurement window'}
+    else:
+        speeds = [(end - start) / elapsed for start, end in zip(a, b)]
+        result = {'explore_blocks_per_second': {
+            'mean': round(statistics.fmean(speeds), 2), 'min': round(min(speeds), 2),
+        }}
     samples = last['explore_view_samples'] - first['explore_view_samples']
     if samples > 0:
         hits = last['explore_view_hits'] - first['explore_view_hits']
@@ -860,7 +872,13 @@ def parse_args(argv=None):
     if (args.world_from is not None or args.max_view_distance) and set(args.servers.split(',')) != {'horizon'}:
         parser.error('--world-from and --max-view-distance require --servers horizon')
     if args.world_from is not None:
+        if args.bots_via or args.connect != '127.0.0.1':
+            parser.error('--world-from uses a loopback-only server with local bots')
         args.world_from = args.world_from.resolve()
+        if args.capture is not None:
+            args.capture = args.capture.resolve()
+            if args.capture.is_relative_to(args.world_from):
+                parser.error('--capture must point outside --world-from')
         benchmark_root = (lab.LOCAL / 'server-bench').resolve()
         report = (args.out or benchmark_root / 'report.json').resolve()
         if (not (args.world_from / 'level.dat').is_file()

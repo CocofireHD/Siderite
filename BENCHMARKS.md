@@ -203,7 +203,9 @@ a 32-chunk margin. At 200 blocks/s, allow at least 19,000 blocks from spawn for 
 A full disk of this radius is several million chunks; do not generate it just for a
 smoke test. Use a short window and a smaller disposable fixture first.
 The driver copies the snapshot for each run, so a previous run cannot warm its chunks
-by generating or saving them into the fixture.
+by generating or saving them into the fixture. Snapshot runs bind to loopback
+and require local bots (the benchmark is unauthenticated). Keep captures outside
+the snapshot.
 
 ```sh
 python3 tools/server_bench.py --servers horizon --bots 1 --behaviour explore \
@@ -218,7 +220,8 @@ the chunk sampled 32 chunks ahead on nearly every sample (`forward_edge`),
 record no pull-backs or chunk-wait ticks in the measurement window, and stay
 inside the 50-ms tick budget at p99. The edge check samples one direction, not
 every chunk or rendered FPS. The bots send scripted creative movement and the
-speed includes server corrections; repeat with a real client and the intended
+speed accounts for observed corrections and is omitted if a relocation or an
+ambiguous delayed correction crossed the measurement window. Repeat with a real client and the intended
 flight mechanics before treating this as a player-facing guarantee. The default
 benchmark does not exercise production anticheat; test that separately with the
 actual server configuration. No movement or anticheat rules are changed here.

@@ -411,14 +411,45 @@ fn options() -> Result<Options, String> {
     Ok(o)
 }
 
+#[derive(Clone, Copy, Default)]
+struct ExploreSample {
+    progress: f64,
+    relocations: u64,
+    view_samples: u64,
+    view_hits: u64,
+}
+
+impl ExploreSample {
+    fn rebase(&mut self) {
+        // A far teleport can also be a delayed correction. Never bank speculative
+        // travel across it; the report discards any window crossing this boundary.
+        self.relocations += 1;
+        self.progress = 0.0;
+    }
+
+    fn observe_position(&mut self, pos: [f64; 3], origin: [f64; 3], direction: [f64; 2]) {
+        self.progress = (pos[0] - origin[0]) * direction[0] + (pos[2] - origin[2]) * direction[1];
+    }
+
+    fn observe_view(&mut self, held: bool) {
+        self.view_samples += 1;
+        self.view_hits += u64::from(held);
+    }
+}
+
+fn forward_chunk(here: (i32, i32), radius: i8, direction: [f64; 2]) -> (i32, i32) {
+    let r = f64::from(radius);
+    (
+        here.0 + (r * direction[0]).round() as i32,
+        here.1 + (r * direction[1]).round() as i32,
+    )
+}
+
 /// What one bot is doing, shared between its reader and its ticks.
 #[derive(Default)]
 struct Bot {
     explore_complete: AtomicBool,
-    /// Projected net blocks along the route, including movement corrections (f64 bits).
-    explore_progress: AtomicU64,
-    /// (Samples, hits) for the chunk one full view radius ahead.
-    explore_view: Mutex<(u64, u64)>,
+    explore_sample: Mutex<ExploreSample>,
     server_time: Mutex<Option<i64>>,
     online: AtomicBool,
     chunks: AtomicU64,
@@ -1335,7 +1366,7 @@ fn run_bot(
     let heading = random.unit() * std::f64::consts::TAU;
     let (forward_z, forward_x) = heading.sin_cos();
     let mut explore_origin = spawn;
-    let mut explore_offset = 0.0;
+    let forward = [forward_x, forward_z];
     let mut explored = 0.0_f64;
     let mut target = pos;
     let (mut hotbar_deadline, mut hotbar_step) = (None, 0usize);
@@ -1353,28 +1384,20 @@ fn run_bot(
                 spawn = moved;
                 target = moved;
                 explore_origin = moved;
-                explore_offset = f64::from_bits(bot.explore_progress.load(Ordering::Relaxed));
+                lock(&bot.explore_sample).rebase();
             }
         }
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
         if behaviour == Behaviour::Explore {
-            // The position includes any correction handled above. A deliberate relocation
-            // sets a new origin so it doesn't count as flight progress.
-            let blocks = explore_offset
-                + (pos[0] - explore_origin[0]) * forward_x
-                + (pos[2] - explore_origin[2]) * forward_z;
-            bot.explore_progress
-                .store(blocks.to_bits(), Ordering::Relaxed);
-            if tick % 20 == 0 {
-                let r = f64::from(o.view_distance);
-                let ahead = (
-                    here.0 + (r * forward_x).round() as i32,
-                    here.1 + (r * forward_z).round() as i32,
-                );
-                let held = lock(&bot.held).contains(&ahead);
-                let mut coverage = lock(&bot.explore_view);
-                coverage.0 += 1;
-                coverage.1 += u64::from(held);
+            // Sample after applying any correction received for this position.
+            let sampled_view = (tick % 20 == 0).then(|| {
+                let ahead = forward_chunk(here, o.view_distance, forward);
+                lock(&bot.held).contains(&ahead)
+            });
+            let mut sample = lock(&bot.explore_sample);
+            sample.observe_position(pos, explore_origin, forward);
+            if let Some(held) = sampled_view {
+                sample.observe_view(held);
             }
         }
         // The abusive client doesn't wait for its chunk, as a real client must.
@@ -1677,10 +1700,14 @@ fn main() {
             bots.iter().map(|b| f(b).load(Ordering::Relaxed)).sum()
         };
         let failed = bots.iter().filter(|b| lock(&b.error).is_some()).count();
-        let (view_samples, view_hits) = bots.iter().fold((0, 0), |(samples, hits), b| {
-            let view = lock(&b.explore_view);
-            (samples + view.0, hits + view.1)
-        });
+        let explore: Vec<_> = bots
+            .iter()
+            .enumerate()
+            .filter(|(i, _)| behaviour_of(&o.behaviour, *i) == Behaviour::Explore)
+            .map(|(_, b)| *lock(&b.explore_sample))
+            .collect();
+        let view_samples: u64 = explore.iter().map(|sample| sample.view_samples).sum();
+        let view_hits: u64 = explore.iter().map(|sample| sample.view_hits).sum();
         if first.is_none() && online > 0 {
             first = Some(Instant::now());
             *lock(&until) = Some(Instant::now() + Duration::from_secs(o.seconds));
@@ -1699,10 +1726,8 @@ fn main() {
                 "pulled_back": total(|b| &b.pulled_back),
                 "waited_ticks": total(|b| &b.waited),
                 "attacks": total(|b| &b.attacks),
-                "explore_progress": bots.iter().enumerate()
-                    .filter(|(i, _)| behaviour_of(&o.behaviour, *i) == Behaviour::Explore)
-                    .map(|(_, b)| f64::from_bits(b.explore_progress.load(Ordering::Relaxed)))
-                    .collect::<Vec<_>>(),
+                "explore_progress": explore.iter().map(|s| s.progress).collect::<Vec<_>>(),
+                "explore_relocations": explore.iter().map(|s| s.relocations).collect::<Vec<_>>(),
                 "explore_view_samples": view_samples,
                 "explore_view_hits": view_hits,
                 // Bots whose far plan is done: every tile asked for and answered.
@@ -1793,6 +1818,34 @@ mod tests {
     use play::{
         AddEntity, Clientbound, MoveEntity, MoveEntityPos, RemoveEntities, SetEntityData, VecDelta,
     };
+
+    #[test]
+    fn explore_sample_records_corrected_position_and_discards_progress_at_relocation() {
+        let mut sample = ExploreSample::default();
+        let origin = [0.0, 100.0, 0.0];
+        let forward = [-1.0, 0.0];
+        sample.observe_position([-1070.0, 100.0, 5.0], origin, forward);
+        assert_eq!(sample.progress, 1070.0);
+        sample.observe_position([-1000.0, 110.0, 5.0], origin, forward);
+        assert_eq!(sample.progress, 1000.0);
+        sample.rebase();
+        assert_eq!((sample.progress, sample.relocations), (0.0, 1));
+    }
+
+    #[test]
+    fn explore_samples_the_held_chunk_one_view_radius_ahead() {
+        let mut sample = ExploreSample::default();
+        let here = (-4, 8);
+        let direction = [0.0, -1.0];
+        let ahead = forward_chunk(here, 32, direction);
+        assert_eq!(ahead, (-4, -24));
+        let mut held = HashSet::from([here]);
+        sample.observe_view(held.contains(&ahead));
+        assert_eq!((sample.view_hits, sample.view_samples), (0, 1));
+        held.insert(ahead);
+        sample.observe_view(held.contains(&ahead));
+        assert_eq!((sample.view_hits, sample.view_samples), (1, 2));
+    }
 
     #[test]
     fn horizon_bot_answers_only_a_marked_query_with_an_empty_offer() {

@@ -357,16 +357,42 @@ bind = "127.0.0.1:8130"
                 copy_benchmark_world(fixture, fixture / 'run')
             self.assertFalse((fixture / 'run').exists())
 
+    def test_snapshot_binds_loopback_and_rejects_remote_bots_and_internal_captures(self):
+        import contextlib
+        import io
+        from tools.server_bench import benchmark_properties
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / 'fixture'
+            fixture.mkdir()
+            (fixture / 'level.dat').write_bytes(b'keep')
+            opts = ['--servers', 'horizon', '--world-from', str(fixture)]
+            output = Path(root) / 'capture.json'
+            args = parse_args([*opts, '--capture', str(output)])
+            self.assertEqual(args.capture, output)
+            self.assertEqual(benchmark_properties(args)['server-ip'], '127.0.0.1')
+            self.assertNotIn('server-ip', benchmark_properties(parse_args([])))
+            for extra in (['--capture', str(fixture / 'level.dat')],
+                          ['--connect', '192.0.2.1'],
+                          ['--bots-via', 'ssh benchmark-host']):
+                with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        parse_args([*opts, *extra])
+            self.assertEqual((fixture / 'level.dat').read_bytes(), b'keep')
+
     def test_explore_metrics_report_the_stalled_bot_and_edge_coverage(self):
         from tools.server_bench import explore_metrics
         first = {'t': 10, 'explore_progress': [300, 100],
-                 'explore_view_samples': 20, 'explore_view_hits': 12}
+                 'explore_view_samples': 20, 'explore_view_hits': 12, 'explore_relocations': [0, 0]}
         last = {'t': 14, 'explore_progress': [1100, 100],
-                'explore_view_samples': 28, 'explore_view_hits': 16}
+                'explore_view_samples': 28, 'explore_view_hits': 16, 'explore_relocations': [0, 0]}
         self.assertEqual(explore_metrics([first, last]), {
             'explore_blocks_per_second': {'mean': 100, 'min': 0},
             'forward_edge': {'hits': 4, 'samples': 8},
         })
+        relocated = explore_metrics([first, {**last, 'explore_relocations': [1, 0]}])
+        self.assertNotIn('explore_blocks_per_second', relocated)
+        self.assertIn('relocation', relocated['explore_speed_unavailable'])
+        self.assertEqual(relocated['forward_edge'], {'hits': 4, 'samples': 8})
         self.assertEqual(explore_metrics([{'t': 10}, {'t': 14}]), {})
 
 
