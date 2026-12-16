@@ -316,5 +316,85 @@ class BotStderrTests(unittest.TestCase):
         self.assertEqual(list(tail), ['line 19997', 'line 19998', 'line 19999'])
 
 
+class FastFlightBenchTests(unittest.TestCase):
+    def test_server_uses_pregenerated_far_ring_without_raising_active_view(self):
+        from tools.server_bench import benchmark_properties, horizon_bench_config
+        args = parse_args(['--servers', 'horizon', '--view-distance', '10', '--simulation-distance', '6',
+                           '--max-view-distance', '32', '--explore-speed', '200'])
+        props = benchmark_properties(args)
+        text = f"""[server]
+view_distance = {props['view-distance']}
+simulation_distance = {props['simulation-distance']}
+max_view_distance = 0
+
+[web]
+bind = "127.0.0.1:8130"
+"""
+        config = tomllib.loads(horizon_bench_config(text, args.max_view_distance))
+        self.assertEqual(config['server'], {'view_distance': 10, 'simulation_distance': 6,
+                                            'max_view_distance': 32})
+        self.assertEqual(config['web']['bind'], '')
+
+    def test_fixture_world_is_copied_not_moved_or_linked(self):
+        from tools.server_bench import copy_benchmark_world
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / 'fixture'
+            fixture.mkdir()
+            (fixture / 'level.dat').write_bytes(b'known fixture')
+            (fixture / 'session.lock').touch()
+            copy_benchmark_world(fixture, Path(root) / 'run')
+            world = Path(root) / 'run' / 'world'
+            self.assertFalse((world / 'session.lock').exists())
+            self.assertEqual((world / 'level.dat').read_bytes(), b'known fixture')
+            (world / 'level.dat').write_bytes(b'changed during run')
+            self.assertEqual((fixture / 'level.dat').read_bytes(), b'known fixture')
+
+    def test_fixture_cannot_contain_the_benchmark_destination(self):
+        from tools.server_bench import copy_benchmark_world
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root)
+            with self.assertRaisesRegex(ValueError, 'inside the source world'):
+                copy_benchmark_world(fixture, fixture / 'run')
+            self.assertFalse((fixture / 'run').exists())
+
+    def test_snapshot_binds_loopback_and_rejects_remote_bots_and_internal_captures(self):
+        import contextlib
+        import io
+        from tools.server_bench import benchmark_properties
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / 'fixture'
+            fixture.mkdir()
+            (fixture / 'level.dat').write_bytes(b'keep')
+            opts = ['--servers', 'horizon', '--world-from', str(fixture)]
+            output = Path(root) / 'capture.json'
+            args = parse_args([*opts, '--capture', str(output)])
+            self.assertEqual(args.capture, output)
+            self.assertEqual(benchmark_properties(args)['server-ip'], '127.0.0.1')
+            self.assertNotIn('server-ip', benchmark_properties(parse_args([])))
+            for extra in (['--capture', str(fixture / 'level.dat')],
+                          ['--connect', '192.0.2.1'],
+                          ['--bots-via', 'ssh benchmark-host']):
+                with self.subTest(extra=extra), contextlib.redirect_stderr(io.StringIO()):
+                    with self.assertRaises(SystemExit):
+                        parse_args([*opts, *extra])
+            self.assertEqual((fixture / 'level.dat').read_bytes(), b'keep')
+
+    def test_explore_metrics_report_the_stalled_bot_and_edge_coverage(self):
+        from tools.server_bench import explore_metrics
+        first = {'t': 10, 'explore_progress': [300, 100],
+                 'explore_view_samples': 20, 'explore_view_hits': 12, 'explore_relocations': [0, 0]}
+        last = {'t': 14, 'explore_progress': [1100, 100],
+                'explore_view_samples': 28, 'explore_view_hits': 16, 'explore_relocations': [0, 0]}
+        self.assertEqual(explore_metrics([first, last]), {
+            'explore_blocks_per_second': {'mean': 100, 'min': 0},
+            'forward_edge': {'hits': 4, 'samples': 8},
+        })
+        relocated = explore_metrics([first, {**last, 'explore_relocations': [1, 0]}])
+        self.assertNotIn('explore_blocks_per_second', relocated)
+        self.assertIn('relocation', relocated['explore_speed_unavailable'])
+        self.assertEqual(relocated['forward_edge'], {'hits': 4, 'samples': 8})
+        self.assertEqual(explore_metrics([{'t': 10}, {'t': 14}]), {})
+
+
 if __name__ == "__main__":
     unittest.main()

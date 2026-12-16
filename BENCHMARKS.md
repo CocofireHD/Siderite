@@ -180,3 +180,48 @@ horizon-server stop
 
 Report your numbers with the machine, the player count and the view/simulation distance, or they
 cannot be compared.
+
+## Fast flight: 200 blocks/s at a 32-chunk view
+
+These are test recipes, not measured results. Build `horizon-bots` from the same
+source as the driver so the JSON includes flight progress. Run the same driver
+and bots against each server build. Use a disposable server, same seed and hardware,
+and the prepared resources required by the server.
+
+**Fresh terrain / real view radius 32**:
+
+```sh
+python3 tools/server_bench.py --servers horizon --bots 1 --behaviour explore \
+  --explore-speed 200 --view-distance 32 --simulation-distance 6 \
+  --seed 12345 --warmup 30 --seconds 60 --repeat 3 --out fresh-32.json
+```
+
+**Saved terrain / read-only outer view radius 32**: make an offline snapshot
+of a pregenerated test world. It must cover the entire flight from spawn plus
+a 32-chunk margin. At 200 blocks/s, allow at least 19,000 blocks from spawn for a
+30 s warm-up and a 60 s sample, plus any spawn offset or longer test window.
+A full disk of this radius is several million chunks; do not generate it just for a
+smoke test. Use a short window and a smaller disposable fixture first.
+The driver copies the snapshot for each run, so a previous run cannot warm its chunks
+by generating or saving them into the fixture. Snapshot runs bind to loopback
+and require local bots (the benchmark is unauthenticated). Keep captures outside
+the snapshot.
+
+```sh
+python3 tools/server_bench.py --servers horizon --bots 1 --behaviour explore \
+  --explore-speed 200 --view-distance 10 --simulation-distance 6 --max-view-distance 32 \
+  --world-from /path/to/offline/world-snapshot \
+  --seed 12345 --warmup 30 --seconds 60 --repeat 3 --out saved-32.json
+```
+
+Use the same scenario for each A/B (those two scenarios are different workloads).
+A target run should sustain about 200 in `explore_blocks_per_second.min`, deliver
+the chunk sampled 32 chunks ahead on nearly every sample (`forward_edge`),
+record no pull-backs or chunk-wait ticks in the measurement window, and stay
+inside the 50-ms tick budget at p99. The edge check samples one direction, not
+every chunk or rendered FPS. The bots send scripted creative movement and the
+speed accounts for observed corrections and is omitted if a relocation or an
+ambiguous delayed correction crossed the measurement window. Repeat with a real client and the intended
+flight mechanics before treating this as a player-facing guarantee. The default
+benchmark does not exercise production anticheat; test that separately with the
+actual server configuration. No movement or anticheat rules are changed here.
