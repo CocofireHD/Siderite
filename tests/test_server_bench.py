@@ -318,3 +318,49 @@ class BotStderrTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class FastFlightBenchTests(unittest.TestCase):
+    def test_server_uses_pregenerated_far_ring_without_raising_active_view(self):
+        from tools.server_bench import benchmark_properties, horizon_bench_config
+        args = parse_args(['--servers', 'horizon', '--view-distance', '10', '--simulation-distance', '6',
+                           '--max-view-distance', '32', '--explore-speed', '200'])
+        props = benchmark_properties(args)
+        text = f"""[server]
+view_distance = {props['view-distance']}
+simulation_distance = {props['simulation-distance']}
+max_view_distance = 0
+
+[web]
+bind = "127.0.0.1:8130"
+"""
+        config = tomllib.loads(horizon_bench_config(text, args.max_view_distance))
+        self.assertEqual(config['server'], {'view_distance': 10, 'simulation_distance': 6,
+                                            'max_view_distance': 32})
+        self.assertEqual(config['web']['bind'], '')
+
+    def test_fixture_world_is_copied_not_moved_or_linked(self):
+        from tools.server_bench import copy_benchmark_world
+        with tempfile.TemporaryDirectory() as root:
+            fixture = Path(root) / 'fixture'
+            fixture.mkdir()
+            (fixture / 'level.dat').write_bytes(b'known fixture')
+            (fixture / 'session.lock').touch()
+            copy_benchmark_world(fixture, Path(root) / 'run')
+            world = Path(root) / 'run' / 'world'
+            self.assertFalse((world / 'session.lock').exists())
+            self.assertEqual((world / 'level.dat').read_bytes(), b'known fixture')
+            (world / 'level.dat').write_bytes(b'changed during run')
+            self.assertEqual((fixture / 'level.dat').read_bytes(), b'known fixture')
+
+    def test_explore_metrics_report_the_stalled_bot_and_edge_coverage(self):
+        from tools.server_bench import explore_metrics
+        first = {'t': 10, 'explore_progress': [300, 100],
+                 'explore_view_samples': 20, 'explore_view_hits': 12}
+        last = {'t': 14, 'explore_progress': [1100, 100],
+                'explore_view_samples': 28, 'explore_view_hits': 16}
+        self.assertEqual(explore_metrics([first, last]), {
+            'explore_blocks_per_second': {'mean': 100, 'min': 0},
+            'forward_edge': {'hits': 4, 'samples': 8},
+        })
+        self.assertEqual(explore_metrics([{'t': 10}, {'t': 14}]), {})

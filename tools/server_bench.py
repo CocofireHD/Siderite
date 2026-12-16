@@ -103,6 +103,41 @@ PROPERTIES = {
 }
 
 
+def benchmark_properties(args):
+    """The actual distances and seed, shared by setup and the JSON report."""
+    return dict(PROPERTIES, **{
+        'level-seed': str(args.seed),
+        'view-distance': str(args.view_distance),
+        'simulation-distance': str(args.simulation_distance),
+    })
+
+
+def horizon_bench_config(text, max_view_distance):
+    """Set the imported config's far ring without a duplicate TOML key."""
+    text = re.sub(r'(?m)^bind = "127\.0\.0\.1:8130"', 'bind = ""', text)
+    if max_view_distance == 0:
+        return text
+    section = re.compile(r'(?ms)^(\[server\][^\n]*\n)(.*?)(?=^\[|\Z)')
+
+    def update(match):
+        value = f'max_view_distance = {max_view_distance}'
+        body, count = re.subn(r'(?m)^[ \t]*max_view_distance[ \t]*=.*$', value, match[2])
+        return match[1] + (body if count else value + '\n' + body)
+
+    text, count = section.subn(update, text, count=1)
+    if count != 1:
+        raise ValueError('imported server.toml is missing [server]')
+    return text
+
+
+def copy_benchmark_world(source, directory):
+    """Copy an offline fixture, never open it in a server or follow its symlinks."""
+    if source is not None:
+        def ignore(folder, names):
+            return [name for name in names if name == 'session.lock' or (Path(folder) / name).is_symlink()]
+        shutil.copytree(source, directory / 'world', ignore=ignore)
+
+
 def cpu_seconds(text):
     """ps's cumulative CPU time: [[DD-]HH:]MM:SS[.ss]."""
     days, _, rest = text.rpartition('-')
@@ -301,8 +336,8 @@ def pumpkin_config(text, port, args):
     sections = {
         'logging': {'color': 'false'},
         'networking.java': {'address': f'"127.0.0.1:{port}"', 'online_mode': 'false', 'encryption': 'false',
-                            'max_players': '200', 'view_distance': PROPERTIES['view-distance'],
-                            'simulation_distance': PROPERTIES['simulation-distance']},
+                            'max_players': '200', 'view_distance': getattr(args, 'view_distance', 10),
+                            'simulation_distance': getattr(args, 'simulation_distance', 10)},
         'networking.java.authentication': {'enabled': 'false'},
         'networking.java.authentication.textures': {'enabled': 'false'},
         'networking.query': {'enabled': 'false', 'address': f'"127.0.0.1:{port + 1}"'},
@@ -408,7 +443,7 @@ def server_command(kind, directory, args):
                    capture_output=True)
     toml = directory / 'server.toml'
     # The same settings, without the web panel.
-    toml.write_text(re.sub(r'(?m)^bind = "127\.0\.0\.1:8130"', 'bind = ""', toml.read_text()))
+    toml.write_text(horizon_bench_config(toml.read_text(), args.max_view_distance))
     if args.anticheat:
         # Every check on with its defaults (docs/anticheat.md), to measure what it costs. The bots move
         # by their own rules, not vanilla's: the prediction plays every move again but, with this
@@ -554,17 +589,38 @@ def populate(server, spec, seed):
             server.console(f'execute at @r run summon {kind} ~{dx} ~3 ~{dz} {data}'.rstrip())
 
 
+def explore_metrics(window):
+    """Client-observed net progress (not requested speed) and forward-edge coverage."""
+    if len(window) < 2:
+        return {}
+    first, last = window[0], window[-1]
+    elapsed = last['t'] - first['t']
+    a, b = first.get('explore_progress', []), last.get('explore_progress', [])
+    if elapsed <= 0 or not a or len(a) != len(b):
+        return {}
+    speeds = [(end - start) / elapsed for start, end in zip(a, b)]
+    result = {'explore_blocks_per_second': {
+        'mean': round(statistics.fmean(speeds), 2), 'min': round(min(speeds), 2),
+    }}
+    samples = last['explore_view_samples'] - first['explore_view_samples']
+    if samples > 0:
+        hits = last['explore_view_hits'] - first['explore_view_hits']
+        result['forward_edge'] = {'hits': hits, 'samples': samples}
+    return result
+
+
 def run_once(kind, bots, behaviour, args, out):
     name = f'{kind}-{behaviour}-{bots}'
     directory = out / name
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     port = args.port = lab.free_port()
-    props = dict(PROPERTIES, **{'server-port': str(port), 'level-seed': str(args.seed)})
+    props = dict(benchmark_properties(args), **{'server-port': str(port)})
     if args.ground:
         props.update({'level-type': 'minecraft\\:flat', 'generate-structures': 'false', 'gamemode': 'survival'})
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
     (directory / 'eula.txt').write_text('eula=true\n')
+    copy_benchmark_world(args.world_from, directory)
     command = server_command(kind, directory, args)
     if args.nice:
         command = ['nice', '-n', str(args.nice), *command]
@@ -594,6 +650,7 @@ def run_once(kind, bots, behaviour, args, out):
              *bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(bots),
              '--behaviour', behaviour, '--join-every', str(args.join_every), '--seconds', str(int(total)),
              '--seed', str(args.seed), '--report', '-',
+             '--view-distance', str(max(args.view_distance, args.max_view_distance)),
              *(['--explore-speed', str(args.explore_speed)] if args.explore_speed else []),
              *(['--height', '0', '--ground'] if args.ground else []),
              *(['--capture', str(args.capture)] if args.capture else [])],
@@ -672,6 +729,7 @@ def run_once(kind, bots, behaviour, args, out):
             # refused.
             **({k + '_per_second': round((window[-1][k] - window[0][k]) / max(len(window) - 1, 1), 2)
                 for k in ('unique', 'forgotten', 'waited_ticks', 'pulled_back')} if len(window) > 1 else {}),
+            **explore_metrics(window),
             'chunks_total': summary.get('chunks'),
             # Per bot over the whole run: every chunk received, the different ones, and those sent again
             # while the bot still held them.
@@ -750,8 +808,12 @@ def parse_args(argv=None):
     parser.add_argument('--seconds', type=int, default=300)
     parser.add_argument('--seed', type=int, default=12345)
     parser.add_argument('--explore-speed', type=float, default=0,
-                        help='blocks a second the explore bots fly (default: the bots\' 22, as fast as chunks '
-                             'come); a speed both servers keep up with makes the explore pass equal work')
+                        help='requested blocks per second for explore bots (default: 22); unmet speed shows in net progress')
+    parser.add_argument('--view-distance', type=int, default=10, metavar='2–32')
+    parser.add_argument('--simulation-distance', type=int, default=10, metavar='2–32')
+    parser.add_argument('--max-view-distance', type=int, default=0, metavar='0–32',
+                        help='Horizon only: outer radius for reading saved chunks (0: disabled)')
+    parser.add_argument('--world-from', type=Path, help='Horizon only: copy a stopped world snapshot for every run')
     parser.add_argument('--gamerule', default='',
                         help="more game rules for both servers, 'name=value,...' (locator_bar=false: Horizon has "
                              "no locator bar yet)")
@@ -782,8 +844,22 @@ def parse_args(argv=None):
     parser.add_argument('--repeat', type=int, default=1,
                         help='rounds: every server and bot count once per round, the servers alternated')
     args = parser.parse_args(argv)
+    if not 0 <= args.explore_speed < float('inf'):
+        parser.error('--explore-speed must be non-negative and finite')
     if args.spread < 0:
         parser.error('--spread is the side of the square in blocks, 0 (off) or more')
+    if not 2 <= args.view_distance <= 32 or not 2 <= args.simulation_distance <= 32:
+        parser.error('view and simulation distances must be in 2–32')
+    if args.max_view_distance and not args.view_distance <= args.max_view_distance <= 32:
+        parser.error('--max-view-distance must be 0 or between view distance and 32')
+    if (args.world_from is not None or args.max_view_distance) and set(args.servers.split(',')) != {'horizon'}:
+        parser.error('--world-from and --max-view-distance require --servers horizon')
+    if args.world_from is not None:
+        args.world_from = args.world_from.resolve()
+        if (not (args.world_from / 'level.dat').is_file()
+                or (args.world_from / 'level.dat').is_symlink()
+                or args.world_from.is_relative_to((lab.LOCAL / 'server-bench').resolve())):
+            parser.error('--world-from must be a world snapshot outside the benchmark output directory')
     return args
 
 
@@ -811,7 +887,8 @@ def main():
         'versions': versions(args.servers.split(',')),
         'settings': {**{k: v for k, v in vars(args).items() if k != 'pumpkin_files'}, 'out': str(args.out),
                      'pumpkin': str(args.pumpkin) if args.pumpkin else None,
-                     'capture': str(args.capture) if args.capture else None, 'properties': PROPERTIES},
+                     'capture': str(args.capture) if args.capture else None,
+                     'world_from': args.world_from is not None, 'properties': benchmark_properties(args)},
         'runs': runs,
         'work': work(runs),
     }

@@ -415,6 +415,10 @@ fn options() -> Result<Options, String> {
 #[derive(Default)]
 struct Bot {
     explore_complete: AtomicBool,
+    /// Projected net blocks along the route, including movement corrections (f64 bits).
+    explore_progress: AtomicU64,
+    /// (Samples, hits) for the chunk one full view radius ahead.
+    explore_view: Mutex<(u64, u64)>,
     server_time: Mutex<Option<i64>>,
     online: AtomicBool,
     chunks: AtomicU64,
@@ -1329,6 +1333,9 @@ fn run_bot(
     let mut since_attack = ATTACK_COOLDOWN_TICKS;
     let mut crits = Crits::default();
     let heading = random.unit() * std::f64::consts::TAU;
+    let (forward_z, forward_x) = heading.sin_cos();
+    let mut explore_origin = spawn;
+    let mut explore_offset = 0.0;
     let mut explored = 0.0_f64;
     let mut target = pos;
     let (mut hotbar_deadline, mut hotbar_step) = (None, 0usize);
@@ -1345,9 +1352,31 @@ fn run_bot(
             if let Some(moved) = lock(&bot.moved).take() {
                 spawn = moved;
                 target = moved;
+                explore_origin = moved;
+                explore_offset = f64::from_bits(bot.explore_progress.load(Ordering::Relaxed));
             }
         }
         let here = ((pos[0].floor() as i32) >> 4, (pos[2].floor() as i32) >> 4);
+        if behaviour == Behaviour::Explore {
+            // The position includes any correction handled above. A deliberate relocation
+            // sets a new origin so it doesn't count as flight progress.
+            let blocks = explore_offset
+                + (pos[0] - explore_origin[0]) * forward_x
+                + (pos[2] - explore_origin[2]) * forward_z;
+            bot.explore_progress
+                .store(blocks.to_bits(), Ordering::Relaxed);
+            if tick % 20 == 0 {
+                let r = f64::from(o.view_distance);
+                let ahead = (
+                    here.0 + (r * forward_x).round() as i32,
+                    here.1 + (r * forward_z).round() as i32,
+                );
+                let held = lock(&bot.held).contains(&ahead);
+                let mut coverage = lock(&bot.explore_view);
+                coverage.0 += 1;
+                coverage.1 += u64::from(held);
+            }
+        }
         // The abusive client doesn't wait for its chunk, as a real client must.
         if behaviour == Behaviour::Hotbar {
             // Server time packets pace requests even during slow startup ticks.
@@ -1648,6 +1677,10 @@ fn main() {
             bots.iter().map(|b| f(b).load(Ordering::Relaxed)).sum()
         };
         let failed = bots.iter().filter(|b| lock(&b.error).is_some()).count();
+        let (view_samples, view_hits) = bots.iter().fold((0, 0), |(samples, hits), b| {
+            let view = lock(&b.explore_view);
+            (samples + view.0, hits + view.1)
+        });
         if first.is_none() && online > 0 {
             first = Some(Instant::now());
             *lock(&until) = Some(Instant::now() + Duration::from_secs(o.seconds));
@@ -1666,6 +1699,12 @@ fn main() {
                 "pulled_back": total(|b| &b.pulled_back),
                 "waited_ticks": total(|b| &b.waited),
                 "attacks": total(|b| &b.attacks),
+                "explore_progress": bots.iter().enumerate()
+                    .filter(|(i, _)| behaviour_of(&o.behaviour, *i) == Behaviour::Explore)
+                    .map(|(_, b)| f64::from_bits(b.explore_progress.load(Ordering::Relaxed)))
+                    .collect::<Vec<_>>(),
+                "explore_view_samples": view_samples,
+                "explore_view_hits": view_hits,
                 // Bots whose far plan is done: every tile asked for and answered.
                 "far_done": bots.iter().filter(|b| b.far.is_finished()).count(),
             })
