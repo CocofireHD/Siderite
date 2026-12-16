@@ -25,6 +25,7 @@ use std::{
 /// generator's scratch buffers ([`ChunkGenerator::idle`]).
 pub const IDLE_RELEASE: std::time::Duration = std::time::Duration::from_secs(5);
 
+mod admission;
 /// Worker CPU time and job counts by kind, for benchmarks
 /// (`examples/gen_light_bench.rs`). Off unless enabled: a relaxed load per
 /// job then.
@@ -840,6 +841,7 @@ pub struct PlanResume {
     stale: Vec<((i32, i32, i32), SectionMesh)>,
     deferred: std::vec::IntoIter<Done>,
     received: VecDeque<Done>,
+    remaining_columns: usize,
 }
 
 /// A streaming update paused before scheduling generation after proto checkout.
@@ -925,6 +927,8 @@ pub struct Streaming {
     saves: Arc<dyn Saves>,
     /// Results received while `save` waited, for the next `update`.
     deferred: Vec<Done>,
+    /// Finished columns beyond the last streaming update's admission budget.
+    admission_backlog: VecDeque<Done>,
     /// Per-update collection scratch, retained to avoid allocator churn while
     /// the view is moving or many columns are dirty.
     received_scratch: VecDeque<Done>,
@@ -1565,6 +1569,7 @@ impl Streaming {
             written: Default::default(),
             saves,
             deferred: Vec::new(),
+            admission_backlog: VecDeque::new(),
             received_scratch: VecDeque::new(),
             finalize_scratch: Vec::new(),
             light_scratch: Vec::new(),
@@ -2166,34 +2171,10 @@ impl Streaming {
         self.requeue();
         self.relight_edits(world);
         hz_laps.lap("st_relight_edits");
-        let mut deferred: Vec<Done> = std::mem::take(&mut self.deferred);
+        let deferred = std::mem::take(&mut self.deferred).into_iter();
         let mut received = std::mem::take(&mut self.received_scratch);
         self.shared.done.take_into(&mut received);
-        if self.finalize_per_update != usize::MAX {
-            // Admit at most the budget of generated columns this update:
-            // the deferred excess (and any beyond the budget here) waits
-            // in `self.deferred` for the next one, still ahead of newer
-            // results. Every other result kind flows as before.
-            let mut admitted = deferred
-                .iter()
-                .filter(|done| matches!(done, Done::Generated(_)))
-                .count();
-            let mut kept: Vec<Done> = Vec::with_capacity(received.len());
-            let mut excess: Vec<Done> = Vec::new();
-            for done in received.drain(..) {
-                if matches!(done, Done::Generated(_)) && admitted >= self.finalize_per_update {
-                    excess.push(done);
-                    continue;
-                }
-                if matches!(done, Done::Generated(_)) {
-                    admitted += 1;
-                }
-                kept.push(done);
-            }
-            received = kept.into();
-            self.deferred = excess;
-        }
-        let deferred = deferred.into_iter();
+        let remaining_columns = self.finalize_per_update;
         self.resume_plan_update(
             world,
             PlanResume {
@@ -2202,6 +2183,7 @@ impl Streaming {
                 stale: Vec::new(),
                 deferred,
                 received,
+                remaining_columns,
             },
         )
     }
@@ -2209,11 +2191,15 @@ impl Streaming {
     /// Resume processing the same batch after the caller saves a late column.
     pub fn resume_plan_update(&mut self, world: &mut World, mut resume: PlanResume) -> PlanStep {
         let mut hz_laps = crate::spans::laps();
-        while let Some(done) = resume
-            .deferred
-            .next()
-            .or_else(|| resume.received.pop_front())
-        {
+        while let Some(done) = admission::next_result(
+            &mut self.admission_backlog,
+            &mut resume.remaining_columns,
+            resume
+                .deferred
+                .by_ref()
+                .chain(std::iter::from_fn(|| resume.received.pop_front())),
+            |done| matches!(done, Done::Generated(_)),
+        ) {
             match done {
                 Done::Proto(x, z, proto, decorated) => {
                     self.generation_scan.exhausted = false;
@@ -2427,6 +2413,11 @@ impl Streaming {
             {
                 let ranges = self.ranges();
                 for (&(x, z), proto) in &self.protos {
+                    // The rest stay in the map for the next update. Don't
+                    // check their neighbourhoods when this one has no slots.
+                    if finalize.len() >= self.finalize_per_update {
+                        break;
+                    }
                     if proto.is_none()
                         || world.chunks.contains_key(&(x, z))
                         || self.finishing.contains(&(x, z))
@@ -2445,13 +2436,7 @@ impl Streaming {
                     }
                 }
             }
-            let mut submitted = 0usize;
-            let mut deferred: Vec<(i32, i32)> = Vec::new();
             for (x, z) in finalize.drain(..) {
-                if submitted >= self.finalize_per_update {
-                    deferred.push((x, z));
-                    continue;
-                }
                 let proto = self
                     .protos
                     .remove(&(x, z))
@@ -2461,9 +2446,7 @@ impl Streaming {
                 self.finishing.insert((x, z));
                 self.written.remove(&(x, z));
                 self.submit(Some((x, z)), 0, Job::Finish(proto));
-                submitted += 1;
             }
-            finalize.extend(deferred);
             self.finalize_scratch = finalize;
         }
         hz_laps.lap("st_finalize");
@@ -2972,6 +2955,18 @@ impl Streaming {
         }
     }
 
+    /// Closing saves don't run subsequent streaming updates. Drain columns
+    /// already held by the streamer before waiting on the worker channel.
+    fn pop_finished_for_save(&mut self) -> Option<Done> {
+        self.admission_backlog.pop_front().or_else(|| {
+            let index = self
+                .deferred
+                .iter()
+                .position(|done| matches!(done, Done::Generated(_)))?;
+            Some(self.deferred.remove(index))
+        })
+    }
+
     /// Check out the proto saves, yielding for late full saves first.
     pub fn prepare_save(
         &mut self,
@@ -2987,12 +2982,21 @@ impl Streaming {
             .shared
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed);
-        while (self.saving > 0)
-            || (!aborted
-                && (self.decorating > 0 || !self.finishing.is_empty() || !self.viewing.is_empty()))
-        {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match self.shared.done.recv_timeout(left) {
+        loop {
+            let done = if let Some(done) = self.pop_finished_for_save() {
+                Some(done)
+            } else if (self.saving > 0)
+                || (!aborted
+                    && (self.decorating > 0
+                        || !self.finishing.is_empty()
+                        || !self.viewing.is_empty()))
+            {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                self.shared.done.recv_timeout(left)
+            } else {
+                break;
+            };
+            match done {
                 Some(Done::Decorated(x, z, region, finals, writes)) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
@@ -3049,7 +3053,10 @@ impl Streaming {
         mut now: impl FnMut() -> std::time::Instant,
     ) -> SaveStep {
         while now() < deadline {
-            let Some(done) = self.shared.done.try_recv() else {
+            let Some(done) = self
+                .pop_finished_for_save()
+                .or_else(|| self.shared.done.try_recv())
+            else {
                 break;
             };
             match done {
@@ -4431,6 +4438,7 @@ mod tests {
         let generator = Arc::new(Generator::default());
         let mut streaming = Streaming::new(generator.clone(), context, 1);
         streaming.radius = 0;
+        streaming.finalize_per_update = 1;
         let mut world = World::new(BlockStateId(0), 0);
         let late = |x| {
             let mut chunk = Chunk::empty(x, 0);
@@ -4445,10 +4453,15 @@ mod tests {
         };
         assert!(generator.0.lock().unwrap().is_empty());
         streaming.save_finished(chunk);
-        let PlanStep::Save { chunk, resume } = streaming.resume_plan_update(&mut world, resume)
-        else {
-            panic!("second plan yield")
+        // Resuming after saving the first column must not reset its update's budget.
+        assert!(matches!(
+            streaming.resume_plan_update(&mut world, resume),
+            PlanStep::Ready(_)
+        ));
+        let PlanStep::Save { chunk, resume } = streaming.begin_plan_update(&mut world) else {
+            panic!("deferred column must yield on the next update")
         };
+        assert_eq!(chunk.x, 101);
         assert_eq!(*generator.0.lock().unwrap(), [(100, 0)]);
         streaming.save_finished(chunk);
         assert!(matches!(
@@ -4481,6 +4494,11 @@ mod tests {
         streaming.save_finished(chunk);
         streaming.finishing.insert((103, 0));
         streaming.shared.done.send(late(103));
+        streaming.finalize_per_update = 0;
+        assert!(matches!(
+            streaming.begin_plan_update(&mut world),
+            PlanStep::Ready(_)
+        ));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let SaveStep::Full(chunk) = streaming.prepare_save(&mut world, true, deadline) else {
             panic!("blocking yield")
