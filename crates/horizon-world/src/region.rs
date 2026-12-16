@@ -18,6 +18,8 @@ use {
     },
 };
 
+mod sector_write;
+
 const SECTOR: usize = 4096;
 const HEADER: usize = SECTOR * 2;
 const MAX_COMPRESSED: usize = 64 * 1024 * 1024;
@@ -101,6 +103,22 @@ impl Read for Disk {
     }
 }
 impl Write for Disk {
+    #[cfg(unix)]
+    fn write_vectored(&mut self, bufs: &[io::IoSlice<'_>]) -> io::Result<usize> {
+        match self {
+            Self::File(file) => file.write_vectored(bufs),
+            #[cfg(test)]
+            Self::Sim(sim) => {
+                // Model one writev as one disk operation for crash injection.
+                let mut bytes = Vec::with_capacity(bufs.iter().map(|buf| buf.len()).sum());
+                for buf in bufs {
+                    bytes.extend_from_slice(buf);
+                }
+                sim.write(&bytes)
+            }
+        }
+    }
+
     fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
         match self {
             Self::File(file) => file.write(buf),
@@ -574,11 +592,9 @@ impl RegionFile {
             self.free(start, sectors);
             return Err(invalid("region sector address limit exceeded"));
         }
-        let directory = self.path.parent().unwrap_or(Path::new(".")).to_owned();
-        let external_file = external_path(&directory, chunk);
-        let temporary = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
-        let mut data = Vec::with_capacity(sectors * SECTOR);
-        if external {
+        let external_paths = if external {
+            let directory = self.path.parent().unwrap_or(Path::new("."));
+            let temporary = directory.join(format!(".c.{}.{}.mcc.tmp", chunk.x, chunk.z));
             let written = File::create(&temporary).and_then(|mut f| {
                 f.write_all(&record.compressed)?;
                 // The region's sync only covers the stub, not this external payload.
@@ -589,31 +605,39 @@ impl RegionFile {
                 self.free(start, sectors);
                 return Err(e);
             }
-            data.extend_from_slice(&1u32.to_be_bytes());
-            data.push(record.compression as u8 | 128);
+            Some((temporary, external_path(directory, chunk)))
         } else {
-            data.extend_from_slice(&(record.compressed.len() as u32 + 1).to_be_bytes());
-            data.push(record.compression as u8);
-            data.extend_from_slice(&record.compressed);
-        }
-        data.resize(sectors * SECTOR, 0);
+            None
+        };
+        let payload = if external {
+            &[][..]
+        } else {
+            &record.compressed
+        };
+        let [a, b, c, d] = (payload.len() as u32 + 1).to_be_bytes();
+        let compression = record.compression as u8 | if external { 128 } else { 0 };
+        let padding = sectors * SECTOR - payload.len() - 5;
         // The sectors first, then the `.mcc`: until the rename the chunk's
-        // stub in memory still names the `.mcc` it had, so a step that fails
-        // leaves the two matched.
+        // stub in memory still names the `.mcc` it had, so a failed step leaves
+        // the two matched.
         let written = self
             .file
             .seek(SeekFrom::Start((start * SECTOR) as u64))
-            .and_then(|_| self.file.write_all(&data))
             .and_then(|_| {
-                if external {
-                    fs::rename(&temporary, &external_file)
-                } else {
-                    Ok(())
-                }
+                sector_write::write_sectors(
+                    &mut self.file,
+                    &[a, b, c, d, compression],
+                    payload,
+                    padding,
+                )
+            })
+            .and_then(|_| match &external_paths {
+                Some((temporary, target)) => fs::rename(temporary, target),
+                None => Ok(()),
             });
         if let Err(e) = written {
-            if external {
-                let _ = fs::remove_file(&temporary);
+            if let Some((temporary, _)) = &external_paths {
+                let _ = fs::remove_file(temporary);
             }
             self.free(start, sectors);
             return Err(e);
