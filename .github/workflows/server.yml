@@ -5,7 +5,8 @@ on:
   pull_request:
 jobs:
   build:
-    runs-on: ubuntu-latest
+    # Match the Linux release floor; -latest can silently bump the required glibc.
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v7
       - uses: dtolnay/rust-toolchain@stable
@@ -15,8 +16,10 @@ jobs:
           cargo build --release -p horizon-server
           cargo build --release -p horizon-game --no-default-features --features upstream-parallel-mobs --bin horizon-client
           cargo build --release -p horizon-prepare
-      - name: Server CLI answers
-        run: ./target/release/horizon-server --help
+      - name: Server and headless engine CLIs answer
+        run: |
+          ./target/release/horizon-server --help
+          ./target/release/horizon-client --help
       - name: Package
         run: |
           mkdir -p dist
@@ -42,8 +45,10 @@ jobs:
           cargo build --release -p horizon-server
           cargo build --release -p horizon-game --no-default-features --features upstream-parallel-mobs --bin horizon-client
           cargo build --release -p horizon-prepare
-      - name: Server CLI answers
-        run: ./target/release/horizon-server --help
+      - name: Server and headless engine CLIs answer
+        run: |
+          ./target/release/horizon-server --help
+          ./target/release/horizon-client --help
       - name: Package
         run: |
           mkdir -p dist
