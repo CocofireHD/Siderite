@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from tools.server_bench import drain, parse_args, spread, spread_points
+from tools.server_bench import bots_command, drain, parse_args, spread, spread_points
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
                                 pumpkin_config, report_line, start_profile, work)
 
@@ -18,6 +18,19 @@ from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVER
 def run(server, bots, sent, new, waited=0.0, behaviour="mixed"):
     return {"server": server, "behaviour": behaviour, "bots": bots, "chunks_per_second": sent,
             "unique_per_second": new, "waited_ticks_per_second": waited}
+
+
+class BotAckModeTests(unittest.TestCase):
+    def test_default_does_not_add_a_new_argument_for_existing_bots(self):
+        args = parse_args(['--bots-bin', '/tmp/test-bots'])
+        self.assertEqual(args.bot_ack_mode, 'vanilla')
+        self.assertEqual(bots_command(args), ['/tmp/test-bots'])
+
+    def test_fixed_ack_mode_is_forwarded_once_to_local_and_remote_bots(self):
+        for prefix in ([], ['--bots-via', 'ssh test-host']):
+            args = parse_args([*prefix, '--bots-bin', '/tmp/test-bots', '--bot-ack-mode', '64'])
+            expected = ['ssh', 'test-host'] if prefix else []
+            self.assertEqual(bots_command(args), [*expected, '/tmp/test-bots', '--ack-mode', '64'])
 
 
 class ServerBenchWorkTests(unittest.TestCase):

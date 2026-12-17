@@ -472,8 +472,12 @@ def flag_count(directory):
 def bots_command(args):
     """horizon-bots here, or through `--bots-via` (for example `ssh macmini`) on another machine."""
     if args.bots_via:
-        return [*args.bots_via.split(), args.bots_bin or 'horizon-bots']
-    return [args.bots_bin or BIN / f'horizon-bots{EXE}']
+        command = [*args.bots_via.split(), args.bots_bin or 'horizon-bots']
+    else:
+        command = [args.bots_bin or BIN / f'horizon-bots{EXE}']
+    if args.bot_ack_mode != 'vanilla':
+        command.extend(['--ack-mode', args.bot_ack_mode])
+    return command
 
 
 # How far above the spawn the bots fly: horizon-bots' default --height (--ground passes 0; fight bots keep the
@@ -683,6 +687,7 @@ def run_once(kind, bots, behaviour, args, out):
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
             'bots_joined': summary.get('joined'),
+            'bot_ack_mode_observed': summary.get('ack_mode'),
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
@@ -774,6 +779,8 @@ def parse_args(argv=None):
                              "(what the anticheat's ground check judges)")
     parser.add_argument('--bots-via', default='', help="a command prefix to run the bots elsewhere ('ssh host')")
     parser.add_argument('--bots-bin', default='', help='horizon-bots (on the --bots-via machine)')
+    parser.add_argument('--bot-ack-mode', choices=('vanilla', '64'), default='vanilla',
+                        help='chunk-batch acknowledgement rate: adaptive vanilla (default), or fixed 64 like the native client')
     parser.add_argument('--connect', default='127.0.0.1', help='the address the bots reach the server at')
     parser.add_argument('--pumpkin', type=Path, default=None, help='the Pumpkin binary (--servers pumpkin)')
     parser.add_argument('--profile', nargs='?', const='', default=None, metavar='ARGS',
