@@ -140,7 +140,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         // A dead player acts no more, but the death screen still respawns and chats: its
@@ -1249,7 +1249,7 @@ impl Game<'_> {
         });
         if picked.flatten().is_some()
             && let Some(host) = self.lan.as_ref()
-            && let Some(g) = host.hub.guests.iter().find(|g| g.conn == conn)
+            && let Some(g) = host.hub.guest(conn)
         {
             host.hub.send_to(
                 conn,

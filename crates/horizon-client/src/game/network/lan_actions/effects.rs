@@ -237,7 +237,7 @@ impl Game<'_> {
         };
         let conns: Vec<u32> = host.play.keys().copied().collect();
         for conn in conns {
-            let Some(g) = host.hub.guests.iter().find(|g| g.conn == conn) else {
+            let Some(g) = host.hub.guest(conn) else {
                 continue;
             };
             let (id, at, here) = (g.entity_id, g.position, host.hub.here(g));

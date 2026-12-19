@@ -262,7 +262,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         let g = &host.hub.guests[gi];
@@ -387,7 +387,7 @@ impl Game<'_> {
     /// and its last good vehicle position is where the vehicle is.
     pub(super) fn guest_boarded(&mut self, conn: u32, before: Option<u32>) {
         let Some((gi, vehicle)) = self.lan.as_ref().and_then(|host| {
-            let gi = host.hub.guests.iter().position(|g| g.conn == conn)?;
+            let gi = host.hub.guests.connection_index(conn)?;
             let vehicle = host.hub.guests[gi].vehicle?;
             Some((gi, vehicle))
         }) else {
@@ -482,7 +482,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         let [x, y, z] = p.position;
@@ -824,12 +824,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let vehicle = host
-            .hub
-            .guests
-            .iter()
-            .find(|g| g.conn == conn)
-            .and_then(|g| g.vehicle);
+        let vehicle = host.hub.guest(conn).and_then(|g| g.vehicle);
         let Some(vehicle) = vehicle.filter(|&v| self.guest_controls_vehicle(conn, v)) else {
             return;
         };

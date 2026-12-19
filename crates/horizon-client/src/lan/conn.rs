@@ -2398,9 +2398,12 @@ fn play(
         expected,
     };
     let mut session = Box::new(session);
+    // A busy tick can still hold the previous batch's ingress credits. This is
+    // the individual login thread, before adoption by a shared I/O worker. Wait
+    // here for room, keeping the byte limit and the join-before-play ordering.
     if shared
         .events
-        .send(NetEvent::Joined(Box::new(joined)))
+        .send_waiting(NetEvent::Joined(Box::new(joined)))
         .is_err()
     {
         session.left("server closed".to_owned());
@@ -4787,6 +4790,52 @@ mod handshake_hook_tests {
         ));
         assert!(lan.shared.handshake.take().is_empty());
     }
+    #[test]
+    fn a_completed_login_survives_a_full_tick_inbox() {
+        let mut lan = lan();
+        let (tx, rx) = crate::lan::event_channel_with_capacity(64 << 10);
+        Arc::get_mut(&mut lan.shared).unwrap().events = tx;
+        lan.events = rx;
+        while lan.shared.events.send(NetEvent::Duplicate(1)).is_ok() {}
+        let batch = lan.poll();
+        assert!(!batch.is_empty());
+
+        let (_client, server) = horizon_protocol::connection::Pipe::pair();
+        let shared = lan.shared.clone();
+        let worker = std::thread::spawn(move || {
+            play(
+                Connection::local(server),
+                &shared,
+                Parts {
+                    channels: Default::default(),
+                    payload_transport: Transport::empty(),
+                    hidden_cauldron_kind: None,
+                    uuid: 42,
+                    name: "Alex".into(),
+                    properties: Vec::new(),
+                    info: ClientInformation::new(10),
+                    brand: "vanilla".into(),
+                    datapack_offer: None,
+                },
+                MEMORY_ADDRESS,
+                None,
+                None,
+                false,
+            );
+        });
+        // A failed login would publish a Left control message immediately,
+        // even with the whole previous batch still charged.
+        let early = lan.events.recv_timeout_owned(Duration::from_millis(100));
+        drop(batch);
+        assert!(early.is_err());
+        let next = lan
+            .events
+            .recv_timeout_owned(Duration::from_secs(5))
+            .unwrap();
+        assert!(matches!(next.into_parts().0, NetEvent::Joined(j) if j.uuid == 42));
+        worker.join().unwrap();
+    }
+
     #[test]
     fn play_conn_defers_packet_on_ingress_pressure_and_flushes_when_drained() {
         use io_pool::{Session, Verdict};

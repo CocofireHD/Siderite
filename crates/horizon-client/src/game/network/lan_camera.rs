@@ -233,7 +233,7 @@ impl Game<'_> {
             if let Some(gi) = self
                 .lan
                 .as_ref()
-                .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
+                .and_then(|host| host.hub.guests.connection_index(conn))
             {
                 self.guest_set_camera(gi, id);
             }
@@ -248,7 +248,7 @@ impl Game<'_> {
             let Some(host) = self.lan.as_ref() else {
                 return;
             };
-            let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+            let Some(gi) = host.hub.guests.connection_index(conn) else {
                 self.cmds.guest_cameras.remove(&conn);
                 continue;
             };

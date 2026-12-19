@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from tools.server_bench import drain, parse_args, server_command, spread, spread_points
+from tools.server_bench import benchmark_properties, drain, online_counts, parse_args, server_command, spread, spread_points
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
                                 pumpkin_config, report_line, start_profile, work)
 
@@ -267,6 +267,18 @@ class ServerBenchProfileTests(unittest.TestCase):
 
 
 class DirectEngineTests(unittest.TestCase):
+    def test_large_local_sweeps_have_enough_slots_without_changing_later_runs(self):
+        with tempfile.TemporaryDirectory() as folder:
+            flags = ['--servers', 'horizon', '--engine-resources', folder, '--bots']
+            large = benchmark_properties(parse_args([*flags, '50,1000,200']))
+            self.assertEqual((large['server-ip'], large['max-players']), ('127.0.0.1', '1000'))
+            self.assertEqual(benchmark_properties(parse_args([*flags, '50']))['max-players'], '200')
+
+    def test_measured_concurrency_includes_mid_run_drops_and_excludes_shutdown(self):
+        samples = [{'t': t, 'online': n} for t, n in enumerate([20, 1000, 998, 999, 0])]
+        self.assertEqual(online_counts(samples, 1, 3), {'min': 998, 'max': 1000, 'samples': 3})
+        self.assertIsNone(online_counts(samples, 5, 10))
+
     def test_direct_engine_uses_the_run_folder_and_only_accepts_local_bots(self):
         with tempfile.TemporaryDirectory() as folder:
             root = Path(folder)

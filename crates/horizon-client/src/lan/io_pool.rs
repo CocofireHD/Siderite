@@ -96,12 +96,16 @@ pub(super) fn charge(retained: usize) -> usize {
 pub(super) struct Queued {
     body: Body,
     prepared: bool,
-    pending: Arc<AtomicUsize>,
+    // The last packet of a short run releases the budget of the whole run.
+    // Outbox batches are always drained in order or discarded together.
+    pending: Option<Arc<AtomicUsize>>,
     cost: usize,
 }
 impl Drop for Queued {
     fn drop(&mut self) {
-        self.pending.fetch_sub(self.cost, Ordering::Relaxed);
+        if let Some(pending) = &self.pending {
+            pending.fetch_sub(self.cost, Ordering::Relaxed);
+        }
     }
 }
 
@@ -189,12 +193,24 @@ impl Outbox {
             }
             (_, None) => {
                 q.bodies.reserve(bodies.len());
-                for body in bodies.drain(..) {
+                // Crowds send hundreds of small tracking packets to each client.
+                // Keep their bytes charged until the last body of each run, avoiding
+                // two reference-count writes and a refund per packet. At most 8 KiB
+                // of earlier bodies can still be charged while the next is framed.
+                let mut cost = 0usize;
+                let mut drain = bodies.drain(..);
+                while let Some(body) = drain.next() {
+                    cost = cost.saturating_add(charge(body.retained()));
+                    let release = cost >= 8192 || drain.len() == 0;
                     q.bodies.push(Queued {
-                        cost: charge(body.retained()),
+                        cost: if release {
+                            std::mem::take(&mut cost)
+                        } else {
+                            0
+                        },
                         body,
                         prepared: false,
-                        pending: self.pending.clone(),
+                        pending: release.then(|| self.pending.clone()),
                     });
                 }
                 q.end = if self.capped && self.pending.load(Ordering::Relaxed) > MAX_PENDING {
@@ -252,7 +268,7 @@ impl Outbox {
             body: body.into(),
             cost,
             prepared: true,
-            pending: self.pending.clone(),
+            pending: Some(self.pending.clone()),
         };
         let mut q = self.queue();
         if matches!(q.at, At::Closed) || q.end.is_some() {
@@ -735,7 +751,7 @@ impl Conn {
                         .map(|body| Queued {
                             body,
                             prepared: false,
-                            pending: self.outbox.pending.clone(),
+                            pending: None,
                             cost: 0,
                         })
                         .collect(),
@@ -868,7 +884,7 @@ impl Conn {
                 vec![Queued {
                     body: body.into(),
                     prepared: false,
-                    pending: self.outbox.pending.clone(),
+                    pending: None,
                     cost: 0,
                 }],
                 false,
@@ -997,6 +1013,29 @@ mod tests {
             kick_on: None,
             unprompted: None,
         }
+    }
+
+    #[test]
+    fn a_partially_framed_batch_refunds_its_exact_remaining_charge_on_drop() {
+        let pending = Arc::new(AtomicUsize::new(0));
+        let outbox = Outbox::new(pending.clone(), true).unwrap();
+        let body = Body::shared(vec![42; 48]);
+        let cost = charge(body.retained());
+        let count = 250;
+        pending.store(count * cost, Ordering::Relaxed);
+        outbox.push(vec![body; count], None);
+        let (batch, _) = outbox.take(true);
+        assert_eq!(batch.len(), count);
+        let mut iter = batch.into_iter();
+        for left in (1..=count).rev().take(105) {
+            drop(iter.next().unwrap());
+            let reserved = pending.load(Ordering::Relaxed);
+            let remaining = (left - 1) * cost;
+            assert!((remaining..remaining + 8192).contains(&reserved));
+        }
+        // A framing error drops the rest, including the end of a partial run.
+        drop(iter);
+        assert_eq!(pending.load(Ordering::Relaxed), 0);
     }
 
     #[test]

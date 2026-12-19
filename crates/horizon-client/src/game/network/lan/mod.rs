@@ -3192,7 +3192,7 @@ impl Game<'_> {
         self.lan_swings();
         horizon_client::spans::time("lan_streaming", || self.lan_update_streaming());
         self.lan_guest_poses();
-        self.lan_update_waypoints();
+        horizon_client::spans::time("lan_waypoints", || self.lan_update_waypoints());
         horizon_client::spans::time("lan_scoreboard", || self.lan_sync_scoreboard());
         self.lan_sync_border();
         if let Some(host) = self.lan.as_mut() {

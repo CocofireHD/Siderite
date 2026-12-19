@@ -103,6 +103,21 @@ PROPERTIES = {
 }
 
 
+def benchmark_properties(args):
+    """Use one player cap across the sweep, including the settings recorded in its report."""
+    props = dict(PROPERTIES, **{'level-seed': str(args.seed)})
+    if getattr(args, 'engine_resources', None):
+        props['server-ip'] = '127.0.0.1'
+        props['max-players'] = str(max(int(props['max-players']), *map(int, args.bots.split(','))))
+    return props
+
+
+def online_counts(samples, start, duration):
+    """Concurrent bots sampled during measurement, excluding ramp-up and shutdown."""
+    counts = [row['online'] for row in samples if start <= row['t'] < start + duration and 'online' in row]
+    return {'min': min(counts), 'max': max(counts), 'samples': len(counts)} if counts else None
+
+
 def cpu_seconds(text):
     """ps's cumulative CPU time: [[DD-]HH:]MM:SS[.ss]."""
     days, _, rest = text.rpartition('-')
@@ -583,9 +598,8 @@ def run_once(kind, bots, behaviour, args, out):
     shutil.rmtree(directory, ignore_errors=True)
     directory.mkdir(parents=True)
     port = args.port = lab.free_port()
-    props = dict(PROPERTIES, **{'server-port': str(port), 'level-seed': str(args.seed)})
-    if getattr(args, 'engine_resources', None):
-        props['server-ip'] = '127.0.0.1'
+    props = benchmark_properties(args)
+    props['server-port'] = str(port)
     if args.ground:
         props.update({'level-type': 'minecraft\\:flat', 'generate-structures': 'false', 'gamemode': 'survival'})
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
@@ -708,6 +722,7 @@ def run_once(kind, bots, behaviour, args, out):
             'anticheat_flags': flag_count(directory),
             'moved_wrongly': sum('moved wrongly!' in l for l in server.since(0)),
             'bots_joined': summary.get('joined'),
+            'bots_online': online_counts(measured, bots * args.join_every + args.warmup, args.seconds),
             # From the bot's first packet to its spawn position, in ms.
             'join_ms': summary.get('join_time'),
             'bots_failed': [b for b in summary.get('per_bot', []) if b.get('error')],
@@ -854,7 +869,7 @@ def main():
         'settings': {**{k: v for k, v in vars(args).items() if k != 'pumpkin_files'}, 'out': str(args.out),
                      'pumpkin': str(args.pumpkin) if args.pumpkin else None,
                      'capture': str(args.capture) if args.capture else None,
-                     'properties': dict(PROPERTIES, **{'server-ip': '127.0.0.1'}) if args.engine_resources else PROPERTIES},
+                     'properties': benchmark_properties(args)},
         'runs': runs,
         'work': work(runs),
     }
