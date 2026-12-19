@@ -4,9 +4,11 @@
 
 [![Tick times for three updated runs with 50 bots](launch/siderite-benchmark.png)](launch/50-bots.csv)
 
-The chart shows all three updated runs. The server has 50 ms per tick to sustain 20 ticks
-per second. The benchmark measures tick duration and estimates TPS from the mean.
-Each run used a fresh world and all 50 bots joined.
+The three latest runs averaged **16.9 ms per tick**, down from **19.6 ms** on the
+previous build. All 50 bots joined each run. The server has 50 ms per tick to sustain
+20 ticks per second. The chart plots the eight 100-tick averages from each latest run.
+
+### Short runs with 50 bots
 
 | Build and run | Mean ms | P95 ms | P99 ms | Mean RSS, MB | Unique chunks/s | Pullbacks | Flags |
 | --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
@@ -16,29 +18,68 @@ Each run used a fresh world and all 50 bots joined.
 | Updated 2 | 24.95 | 43.85 | 57.70 | 855 | 109.5 | 0 | 27,208 |
 | Updated 3 | 16.74 | 22.95 | 29.69 | 860 | 108.9 | 0 | 22,323 |
 | Before 3 | 17.19 | 24.02 | 29.21 | 853 | 109.3 | 0 | 27,666 |
+| Fixed 1 | 17.89 | 25.09 | 36.79 | 852 | 109.5 | 0 | 25,411 |
+| Fixed 2 | 16.26 | 22.49 | 27.55 | 845 | 109.5 | 0 | 27,752 |
+| Fixed 3 | 16.43 | 22.71 | 28.18 | 850 | 109.5 | 0 | 27,798 |
 
-The mean across the three runs rose from **18.2 to 19.6 ms per tick**. The median of
-the three run averages fell from **18.5 to 17.2 ms**. In the second updated run a
-100-tick window reached 42.7 ms on average, and another reached 88.6 ms at P99.
-The cause of those spikes is unresolved. These measurements do not establish an
-overall speedup. All six runs had zero duplicate chunk sends and zero pullbacks.
+The highest sampled P99 fell from **88.6 ms to 50.9 ms**. The first fixed run still
+had one P99 above the tick budget. The highest 100-tick mean fell from 42.7 to
+21.2 ms. All nine short runs had zero duplicate chunk sends and zero pullbacks.
 
 The tick columns average eight reports from the server's `tick query` command per run.
 Each report covers the last 100 ticks, with samples about five seconds apart. [Raw timing samples](launch/50-bots.csv)
 are listed in observation order. Unique chunks/s counts chunks the bots had never seen.
 RSS is the engine's working set. The creative bots send synthetic movement that trips
 prediction checks. The flags column counts all anticheat records. The engine used its
-normal checks throughout. Every flag came from movement prediction.
+normal checks throughout.
 
-On 19 December 2026 the two builds ran on a Ryzen 5 7600X with 32 GB RAM. The baseline was
+On 19 December 2026 the builds ran on a Ryzen 5 7600X with 32 GB RAM. The baseline was
 `f8f305cfde`. The updated build adds Siderite changes through `d0078d58ea` and the
-[server backports](CHANGELOG.md#unreleased). Both builds used the Rust `fast` profile with
+[server backports](CHANGELOG.md#unreleased). The fixed build is `949aea46dc`. All builds used the Rust `fast` profile with
 parallel ticking and parallel mob spawning. View and simulation distances were 10 chunks.
 Bots joined 250 ms apart and mixed walking, exploring at four blocks per second and idling.
 The measurement lasted 36 seconds after join time and 20 seconds of warmup, with seed 12345.
 
 These short local runs describe one machine and one workload. They cannot establish
 a player limit or predict how farms, redstone, plugins or Internet latency affect a server.
+
+### Longer profile with 50 bots
+
+The profiler counted every tick during a separate 90-second measurement on each build.
+[Profile totals](launch/50-bots-profiles.csv) include all 1,800 ticks per run.
+Both used the same seed, warmup and bot mix as the short runs. The ledger was off
+by default in the bot runs.
+
+| Build | TPS | Mean ms | Longest tick, ms | Ticks over 50 ms | Pullbacks | Bots affected |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| Updated | 20.0 | 23.5 | 318.1 | 14 / 1,800 | 1,837 | 2 |
+| Fixed | 20.0 | 22.8 | 47.6 | 0 / 1,800 | 1,842 | 2 |
+
+The earlier 318.1 ms tick consumed 41.0 ms of server-thread CPU. Elapsed time in
+multiplayer processing included about 190 ms of waiting. The fresh run stayed
+within budget. One profile per build cannot separate changes in CPU scheduling
+from the effect of skipping work in the engine.
+
+Two of the ten exploration bots, Bot1 and Bot26, accounted for every pullback in
+both profiles. No walking or idle bots were pulled back. Both runs reported zero
+`moved wrongly` and `moved too quickly` events. Repeated corrections on these
+routes remain unresolved.
+
+### Item ledger costs
+
+On the fixed build, each row measures 8,000 chest clicks in the multiplayer handler.
+The middle row exercises tracking with an empty receiver. The last row uses the real
+ledger. Times are microseconds per click.
+
+| Tracking | Median | P95 | P99 |
+| --- | ---: | ---: | ---: |
+| Off | 11.0 | 11.3 | 15.2 |
+| Empty receiver | 17.7 | 27.1 | 30.9 |
+| Ledger | 42.4 | 50.2 | 56.9 |
+
+The separate 54-slot ledger benchmark timed 20,000 swaps after 1,000 warmup swaps.
+It measured 10.9 microseconds at the median, 11.3 at P95 and 14.0 at P99.
+These tests measure individual operations. A world checkpoint has different costs.
 
 ### Chunk queue timing
 
@@ -59,6 +100,22 @@ cargo build --locked --profile fast --no-default-features -p horizon-game --bin 
 $env:HORIZON_BENCH_BIN = (Resolve-Path ./target/fast).Path
 $env:HORIZON_PARALLEL_TICK = '1'
 python tools/server_bench.py --servers horizon --engine-resources .local/horizon-client/26.3 --bots 50 --behaviour mixed --explore-speed 4 --join-every 0.25 --warmup 20 --seconds 36 --seed 12345
+```
+
+For the longer capture, build the profiler and use the same server settings.
+
+```powershell
+cargo build --locked --profile fast -p horizon-perf --bin horizon-perf
+python tools/server_bench.py --servers horizon --engine-resources .local/horizon-client/26.3 --bots 50 --behaviour mixed --explore-speed 4 --join-every 0.25 --warmup 20 --seconds 90 --seed 12345 --profile=--no-samples --out .local/profile-run.json
+$capture = (Get-Content .local/profile-run.json -Raw | ConvertFrom-Json).runs[0].profile
+& .\target\fast\horizon-perf.exe summary $capture
+```
+
+Run the ledger measurements on their own with the same build profile.
+
+```powershell
+cargo test --locked --profile fast -p horizon-antidupe --lib chest_transaction_latency -- --ignored --nocapture
+cargo test --locked --profile fast --no-default-features -p horizon-client-lib --lib provenance_click_bench -- --ignored --nocapture
 ```
 
 To compare builds, point `HORIZON_BENCH_BIN` at each build's binary directory and

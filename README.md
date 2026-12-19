@@ -29,11 +29,11 @@ special launcher or client mod.
 
 ## 50 bots on a desktop
 
-[![Siderite averaged 19.6 ms per tick across three local runs with 50 bots](launch/siderite-benchmark.png)](BENCHMARKS.md)
+[![Siderite averaged 16.9 ms per tick across three local runs with 50 bots](launch/siderite-benchmark.png)](BENCHMARKS.md)
 
-The bots explored, walked and idled in fresh worlds on a Ryzen 5 7600X. The second run
-had several spikes. [Compare both builds, inspect the samples or repeat the test](BENCHMARKS.md).
-Real players, farms and redstone can change the results considerably.
+The bots explored, walked and idled in fresh worlds on a Ryzen 5 7600X. A separate
+90-second profile stayed under 50 ms for all 1,800 ticks. Two exploration bots still
+needed repeated movement corrections. [See the samples and reproduce the test](BENCHMARKS.md).
 
 ## Before you start
 

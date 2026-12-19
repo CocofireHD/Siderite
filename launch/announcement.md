@@ -2,27 +2,26 @@
 
 ## X launch post
 
-Publish the tested source first. Attach [siderite-benchmark.png](siderite-benchmark.png).
+Attach [siderite-benchmark.png](siderite-benchmark.png).
 
-> I threw 50 bots at a Minecraft server written in Rust. Three runs on my PC averaged 19.6 ms per tick. Run 2 got messy.
+> I put 50 bots on my desktop Minecraft server. Three runs averaged 16.9 ms per tick.
 >
-> Meet Siderite, my early server fork of Horizon. Bring your own copy of Java Edition 26.3. No Java plugins.
+> Meet Siderite, my early Rust server fork of Horizon. Bring your own copy of Java Edition 26.3. No Java plugins.
 >
-> https://github.com/CocofireHD/Siderite
+> https://github.com/CocofireHD/Siderite/tree/perf/siderite-server-stability
 
 **Image description**
 
-Three local runs with 50 bots on Windows. Runs 1 and 3 stayed between 13 and 22 ms
-per tick on average. Run 2 peaked at 42.7 ms in one sample. The dashed line marks
-the 50 ms budget for 20 ticks per second.
+Three Windows runs with 50 bots. The 100-tick averages rose from about 13–14 ms
+to 20–21 ms as the bots explored. The dashed line marks the 50 ms budget for 20 TPS.
 
 **First reply**
 
-> Ryzen 5 7600X, 10-chunk view and simulation. All 50 bots joined every run. Scripted movement triggered prediction flags but zero pullbacks. One window hit 88.6 ms at P99.
+> Ryzen 5 7600X, 10-chunk view and simulation. The longer run held 20 TPS. Two explorers still got pulled back, and one short-run P99 reached 50.9 ms.
 >
 > What should I stress next, a redstone clock or a mob farm?
 >
-> https://github.com/CocofireHD/Siderite/blob/main/BENCHMARKS.md
+> https://github.com/CocofireHD/Siderite/blob/perf/siderite-server-stability/BENCHMARKS.md
 
 ## Earlier launch drafts
 

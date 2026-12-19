@@ -1,0 +1,3 @@
+build,tps,mean_ms,max_ms,ticks_over_50_ms,ticks,bots_joined,pullbacks,moved_too_quickly,moved_wrongly,anticheat_flags,bots_with_pullbacks
+updated,20.0,23.5,318.1,14,1800,50,1837,0,0,51828,2
+fixed,20.0,22.8,47.6,0,1800,50,1842,0,0,49525,2
