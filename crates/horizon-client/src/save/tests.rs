@@ -1742,7 +1742,7 @@ fn saved_far_surface_reads_a_section_once_not_once_a_block() {
 #[test]
 fn save_batch_preserves_order_coordinates_and_ownership() {
     use crate::containers::BlockEntity;
-    let mut entities = HashMap::new();
+    let mut entities = crate::fast_hash::FxHashMap::default();
     let mut names = HashMap::new();
     for x in [i32::MIN, -17, -16, -1, 0, 15, 16, i32::MAX] {
         for z in [-17, -16, -1, 0, 15, 16] {

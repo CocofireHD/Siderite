@@ -766,7 +766,9 @@ impl MobWorld<'_> {
                 (d, s)
             })
             .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         Either::B(v.into_iter().map(|(_, s)| s))
     }
     /// Living mobs of the given species within `range` of `from`, nearest first.
@@ -799,7 +801,9 @@ impl MobWorld<'_> {
                 (d, s)
             })
             .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         v.into_iter().map(|(_, s)| s)
     }
 }
@@ -1090,7 +1094,6 @@ fn run_test_world(
         thundering: false,
         level: horizon_core::LevelKey::OVERWORLD,
         block_tags: &items.block_tags,
-        entity_tags: None,
         landing: &motion.landing,
         biomes,
         mob_griefing,

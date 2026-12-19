@@ -4,6 +4,51 @@
 use super::*;
 
 impl Game<'_> {
+    pub(in crate::game) fn persist_unloaded_chunks(
+        &mut self,
+        unloaded: &mut [std::sync::Arc<horizon_client::chunk::Chunk>],
+    ) {
+        if unloaded.is_empty() {
+            return;
+        }
+        let census = self.collect_unloaded_chunk_provenance(unloaded);
+        let dirty: Vec<_> = unloaded
+            .iter()
+            .filter(|c| self.world.modified.remove(&(c.x, c.z)))
+            .cloned()
+            .collect();
+        let modified = horizon_client::spans::time("with_entities", || self.with_entities(&dirty));
+        self.native_full_chunk_snapshots(&modified);
+        let saved: Result<()> = horizon_client::spans::time("save_chunks", || {
+            if !modified.is_empty() {
+                self.save
+                    .save_later(&modified, self.pack.assets.registry, world_biomes!(self))?;
+            }
+            // Even a clean chunk may have an eager write in flight. Its Save must precede Unload.
+            if census.is_some() {
+                self.save.flush()?;
+            }
+            Ok(())
+        });
+        if let Err(e) = &saved {
+            log::warn!("Horizon: failed to save unloaded chunks: {e}");
+        }
+        if let Some(census) = census {
+            use horizon_core::provenance::{Pass, Place};
+            if saved.is_ok() {
+                let saved_chunks: std::collections::HashSet<_> =
+                    modified.iter().map(|chunk| (chunk.x, chunk.z)).collect();
+                for entry in &census {
+                    if matches!(entry.0, Place::Chunk { cx, cz, .. } if saved_chunks.contains(&(cx, cz)))
+                    {
+                        self.publish_provenance_census(Pass::Save, std::slice::from_ref(entry));
+                    }
+                }
+            }
+            self.publish_provenance_census(Pass::Unload, &census);
+        }
+    }
+
     /// A saved stack as this world takes it in (`ItemStack.CODEC`, `applyPatch`):
     /// a value equal to its item's prototype in this world's item table leaves the
     /// patch.
@@ -241,7 +286,7 @@ impl Game<'_> {
         let (commit, protos) = self.streaming.prepare_commit(&mut self.world, plan);
         self.native_proto_snapshots(&protos);
         self.streaming.submit_protos(protos);
-        let (uploads, unloaded) = horizon_client::spans::time("streaming", || {
+        let (uploads, mut unloaded) = horizon_client::spans::time("streaming", || {
             self.streaming.complete_commit(&mut self.world, commit)
         });
         self.streaming.extra.truncate(areas);
@@ -262,21 +307,7 @@ impl Game<'_> {
                 .viewed
                 .mesh_frame(|| streaming.viewed_mesh_source(), std::time::Instant::now());
         }
-        let dirty: Vec<_> = unloaded
-            .iter()
-            .filter(|c| self.world.modified.remove(&(c.x, c.z)))
-            .cloned()
-            .collect();
-        let modified = horizon_client::spans::time("with_entities", || self.with_entities(&dirty));
-        self.native_full_chunk_snapshots(&modified);
-        if !modified.is_empty()
-            && let Err(e) = horizon_client::spans::time("save_chunks", || {
-                self.save
-                    .save_later(&modified, self.pack.assets.registry, world_biomes!(self))
-            })
-        {
-            log::warn!("Horizon: failed to save unloaded chunks: {e}");
-        }
+        self.persist_unloaded_chunks(&mut unloaded);
         horizon_client::spans::time("spawn_fresh_chunks", || self.spawn_fresh_chunks());
         self.ask_loaded_light_emission();
         // `ServerLevel.unload`: the saved chunks' block entities go, a jukebox telling the

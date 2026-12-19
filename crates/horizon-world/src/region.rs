@@ -1055,7 +1055,7 @@ impl RegionHeader {
 static NEXT_TEMP: AtomicU32 = AtomicU32::new(0);
 
 /// Writes a complete new region to a temporary sibling, then publishes it with
-/// an atomic, non-overwriting hard link. Drop rolls back unpublished files.
+/// an atomic, non-overwriting operation. Drop rolls back unpublished files.
 pub struct RegionWriter {
     file: File,
     temporary: PathBuf,
@@ -1184,7 +1184,17 @@ impl RegionWriter {
             .set_len(u64::from(self.next_sector) * SECTOR as u64)?;
         write_region_header(&mut self.file, &self.offsets, &self.timestamps)?;
         self.file.sync_all()?;
-        // Hard-link publication fails atomically if another writer won the name.
+        // Both operations fail atomically if another writer won the name.
+        // Windows volumes can allow same-directory moves but forbid hard links.
+        #[cfg(windows)]
+        {
+            let path = tempfile::TempPath::try_from_path(&self.temporary)?;
+            // TempPath now owns cleanup, including on a failed move.
+            self.temporary.clear();
+            path.persist_noclobber(&self.destination)
+                .map_err(|error| error.error)?;
+        }
+        #[cfg(not(windows))]
         fs::hard_link(&self.temporary, &self.destination)?;
         self.committed = true;
         Ok(())
@@ -1192,7 +1202,9 @@ impl RegionWriter {
 }
 impl Drop for RegionWriter {
     fn drop(&mut self) {
-        let _ = fs::remove_file(&self.temporary);
+        if !self.temporary.as_os_str().is_empty() {
+            let _ = fs::remove_file(&self.temporary);
+        }
         if !self.committed {
             for path in &self.externals {
                 let _ = fs::remove_file(path);
@@ -1205,6 +1217,20 @@ impl Drop for RegionWriter {
 mod tests {
     use super::*;
     use std::rc::Rc;
+
+    #[test]
+    fn a_region_published_by_a_competing_writer_is_never_replaced() {
+        let dir = scratch_folder();
+        let destination = dir.join("r.0.0.mca");
+        let writer = RegionWriter::create(&destination).unwrap();
+        fs::write(&destination, b"other region").unwrap();
+        assert_eq!(
+            writer.finish().unwrap_err().kind(),
+            io::ErrorKind::AlreadyExists
+        );
+        assert_eq!(fs::read(destination).unwrap(), b"other region");
+        assert_eq!(fs::read_dir(&*dir).unwrap().count(), 1);
+    }
 
     /// The pre-hint allocator: first fit from sector 0. The hint must keep
     /// producing exactly its placements.

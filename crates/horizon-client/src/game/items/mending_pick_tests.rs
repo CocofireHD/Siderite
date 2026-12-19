@@ -3,8 +3,12 @@ use super::*;
 use horizon_client::enchant::Enchantments;
 
 fn table(id: &str, slots: &[&str], effect: bool) -> Enchantments {
-    let effects = if effect {
-        serde_json::json!({"minecraft:repair_with_xp": [{"effect": {"type": "minecraft:multiply", "factor": 2}}]})
+    table_with_ratio(id, slots, effect.then_some(2))
+}
+
+fn table_with_ratio(id: &str, slots: &[&str], ratio: Option<u32>) -> Enchantments {
+    let effects = if let Some(factor) = ratio {
+        serde_json::json!({"minecraft:repair_with_xp": [{"effect": {"type": "minecraft:multiply", "factor": factor}}]})
     } else {
         serde_json::json!({})
     };
@@ -28,66 +32,69 @@ fn repair_with(
     chest: bool,
     table: &Enchantments,
     mods: mod_api::Mods,
+    xp: u32,
 ) -> (u32, u32) {
     mod_platform::testing::with_mods(mods, || {
         let mut result = None;
-        crate::game::native_entity_refs::tests::with_game(|game| {
-            let root = tempfile::tempdir().unwrap();
-            let pack = root.path().join("datapacks/mending");
-            std::fs::create_dir_all(&pack).unwrap();
-            std::fs::write(
-                pack.join("pack.mcmeta"),
-                r#"{"pack":{"description":"Mending fixture"}}"#,
-            )
-            .unwrap();
-            std::fs::write(
-                root.path().join("datapacks.json"),
-                r#"{"enabled":["file/mending"],"disabled":[]}"#,
-            )
-            .unwrap();
-            game.world_root = root.path().to_path_buf();
-            let packs = game.reload_datapacks(false, &[]).unwrap();
-            let resources = game.options.resources.clone();
-            game.world_tables = game
-                .stage_world_tables(&packs, false, &resources)
-                .unwrap()
-                .0;
-            game.world_tables.as_mut().unwrap().stations.enchantments =
-                std::sync::Arc::new(table.clone());
-            let mut stack = ItemStack::new(
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.options.dedicated = Some(Vec::new());
+            game.as_guest(12, |game| {
+                let root = tempfile::tempdir().unwrap();
+                let pack = root.path().join("datapacks/mending");
+                std::fs::create_dir_all(&pack).unwrap();
+                std::fs::write(
+                    pack.join("pack.mcmeta"),
+                    r#"{"pack":{"description":"Mending fixture"}}"#,
+                )
+                .unwrap();
+                std::fs::write(
+                    root.path().join("datapacks.json"),
+                    r#"{"enabled":["file/mending"],"disabled":[]}"#,
+                )
+                .unwrap();
+                game.world_root = root.path().to_path_buf();
+                let packs = game.reload_datapacks(false, &[]).unwrap();
+                let resources = game.options.resources.clone();
+                game.world_tables = game.stage_world_tables(&packs, true, &resources).unwrap().0;
+                std::sync::Arc::get_mut(&mut game.world_tables.as_mut().unwrap().stations)
+                    .expect("freshly reloaded stations")
+                    .enchantments = std::sync::Arc::new(table.clone());
+                let mut stack = ItemStack::new(
+                    if chest {
+                        "minecraft:diamond_chestplate"
+                    } else {
+                        "minecraft:diamond_pickaxe"
+                    },
+                    1,
+                );
+                stack.damage = 20;
+                stack.set_crafting_enchantments(vec![(id.into(), 1)]);
+                game.inventory.fill(None);
+                game.armor.fill(None);
+                game.offhand = None;
                 if chest {
-                    "minecraft:diamond_chestplate"
+                    game.armor[1] = Some(stack);
                 } else {
-                    "minecraft:diamond_pickaxe"
-                },
-                1,
-            );
-            stack.damage = 20;
-            stack.set_crafting_enchantments(vec![(id.into(), 1)]);
-            game.inventory.fill(None);
-            game.armor.fill(None);
-            game.offhand = None;
-            if chest {
-                game.armor[1] = Some(stack);
-            } else {
-                game.inventory[game.selected] = Some(stack);
-            }
-            let remaining = game.mending(7);
-            let damage = if chest {
-                game.armor[1].as_ref()
-            } else {
-                game.inventory[game.selected].as_ref()
-            }
-            .unwrap()
-            .damage;
-            result = Some((damage, remaining));
+                    game.inventory[game.selected] = Some(stack);
+                }
+                let remaining = game.mending(xp);
+                let damage = if chest {
+                    game.armor[1].as_ref()
+                } else {
+                    game.inventory[game.selected].as_ref()
+                }
+                .unwrap()
+                .damage;
+                result = Some((damage, remaining));
+            })
+            .expect("placed guest");
         });
         result.unwrap()
     })
 }
 
 fn repair(id: &str, chest: bool, table: &Enchantments) -> (u32, u32) {
-    repair_with(id, chest, table, Default::default())
+    repair_with(id, chest, table, Default::default(), 7)
 }
 
 #[test]
@@ -170,7 +177,11 @@ struct ZeroRepair;
 
 #[mod_api::__subscriptions]
 impl mod_api::Hooks for ZeroRepair {
-    fn player_item_mend(&self, _: &mut dyn mod_api::ServerHost, event: &mut mod_api::PlayerItemMendEvent<'_>) {
+    fn player_item_mend(
+        &self,
+        _: &mut dyn mod_api::ServerHost,
+        event: &mut mod_api::PlayerItemMendEvent<'_>,
+    ) {
         event.repair = 0;
     }
 }
@@ -181,9 +192,11 @@ impl mod_api::Hooks for ZeroRepair {
 #[ignore = "daily"]
 fn mending_stops_when_a_listener_zeroes_repair_without_spending_xp() {
     let mods = vec![mod_api::ModEntry::new("zero_repair", Box::new(ZeroRepair))].into();
-    let table = table("test:patch", &["any"], true);
+    // With 20 damage and 40 repair per XP, rounding spends 20 * 1 / 40 = 0.
+    // The listener must run for an actual server player and leave that XP untouched.
+    let table = table_with_ratio("test:patch", &["any"], Some(40));
     assert_eq!(
-        repair_with("test:patch", false, &table, mods),
+        repair_with("test:patch", false, &table, mods, 1),
         (20, 1),
         "damage must stay and the unspent XP must be returned"
     );

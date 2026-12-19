@@ -1158,13 +1158,13 @@ impl MotionWorld<'_, '_, '_> {
             self.player.fall_flying = false;
         }
         // Player.tryToStartFallFlying (canGlide: airborne, not flying, a glider;
-        // never from inside a liquid).
+        // never from inside water). Vanilla also bars lava here (isInLiquid);
+        // in lava a glide may start and fly on (#18: elytra in lava).
         let can_glide = self.player.glider
             && !self.player.ground.on_ground
             && !self.player.flying
             && self.player.status.levitation.is_none()
-            && !self.player.fluids.was_touching_water
-            && !self.player.is_in_lava();
+            && !self.player.fluids.was_touching_water;
         // LocalPlayer.aiStep: `!onClimbable()` before tryToStartFallFlying.
         if jumping
             && !toggled
@@ -1780,8 +1780,11 @@ impl MotionWorld<'_, '_, '_> {
             }
         }
         let flying_y = self.player.flying.then_some(self.player.velocity.y);
+        // LivingEntity.travel: fluid before gliding, except that a glide in
+        // lava flies on instead of travelling in the lava (#18).
         if !self.player.flying
-            && (self.player.fluids.was_touching_water || self.player.is_in_lava())
+            && (self.player.fluids.was_touching_water
+                || (self.player.is_in_lava() && !self.player.fall_flying))
         {
             horizon_world::living_fluid::travel_in_fluid(self, &mut gate, input)?;
         } else if self.player.fall_flying {

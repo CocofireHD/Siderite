@@ -18,7 +18,8 @@ What is done and what is left before announcing Siderite.
 - [ ] Attach the Linux binaries to the release (CI artifact: `siderite-server-linux-x86_64.tar.gz`)
 - [ ] Record the launch video (`launch/video-script.md`) and upload it
 - [ ] Create a Discord server (if you want one) and put its invite in `README.md`
-- [ ] Check the repo's social preview image (Settings, General): use `assets/logo.svg` exported as PNG 1280x640
+- [ ] Check the repository's social preview in Settings → General. The logo is in `launch/siderite.svg`.
+- [ ] Publish the tested code and confirm the Windows setup instructions work from a clean clone before sharing the X post.
 - [ ] Pin an issue or discussion with "read KNOWN-GAPS.md before reporting"
 - [ ] Confirm `horizon-server --version` on the release build says something meaningful
 - [ ] Read the post once more: does it say "own Minecraft copy", "no Java plugins", "early"?

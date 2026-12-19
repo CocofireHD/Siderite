@@ -123,6 +123,12 @@ enabled = true               # false pauses it and keeps the webhook
 # tempban_after = 3          # the hit that bans for tempban_hours; 0: never
 # words_file = ""            # your own list, in the format of the built-in one; "": the built-in list
 
+# [antidupe]
+# enabled = true             # record item provenance and report anomalies
+# mode = "alert"             # "quarantine" also blocks transfers of held identities
+# mod_copies = "allow"       # "alert" reports native inventory writes that make a copy
+# track = "unstackable"      # "all" also tracks stackable items
+
 # Fights follow 26.3's rules. For 1.8.9's (no attack cooldown or sweep, 1.8 weapon damage; docs/pvp.md):
 # [combat]
 # legacy = true
@@ -230,6 +236,9 @@ pub struct Config {
     /// The game reads this section itself (docs/anticheat.md); written only when it isn't the default.
     #[serde(default, skip_serializing_if = "anticheat_default")]
     pub anticheat: horizon_anticheat::Config,
+    /// Opt-in item provenance.
+    #[serde(default, skip_serializing_if = "horizon_antidupe::Config::is_default")]
+    pub antidupe: horizon_antidupe::Config,
     /// The game reads this section itself (docs/chat-filter.md); written only when it isn't the default.
     #[serde(default, skip_serializing_if = "chat_filter_default")]
     pub chat_filter: horizon_chat_filter::Config,
@@ -869,6 +878,7 @@ impl Config {
         self.discord.check()?;
         self.anticheat.check()?;
         self.chat_filter.check()?;
+        self.antidupe.check()?;
         self.prune_chunks.check()?;
         self.entities.check()?;
         if !(1..=3600).contains(&self.proxy.hold_seconds) {
@@ -1125,6 +1135,7 @@ pub fn render(config: &Config) -> String {
     let mut text = doc.to_string();
     for section in [
         "anticheat",
+        "antidupe",
         "chat_filter",
         "missing_mods",
         "prune_chunks",
@@ -1826,6 +1837,20 @@ level-type = "minecraft:amplified"
         assert!(!off.chat_filter.enabled);
         assert_eq!(Config::parse(&render(&off)).unwrap(), off);
         assert!(Config::parse("[chat_filter]\nmute = 2\n").is_err());
+    }
+
+    #[test]
+    fn antidupe_is_opt_in_and_preserved_when_rendering_settings() {
+        assert!(!Config::default().antidupe.enabled);
+        let config =
+            Config::parse("[antidupe]\nenabled = true\ninstance = 42\ntrack = \"all\"\n").unwrap();
+        let rendered = render(&config);
+        assert_eq!(Config::parse(&rendered).unwrap(), config);
+        assert_eq!(
+            horizon_antidupe::parse_section(&rendered).unwrap(),
+            config.antidupe
+        );
+        assert!(Config::parse("[antidupe]\nenabled = true\nmode = \"enforce\"\n").is_err());
     }
 
     #[test]

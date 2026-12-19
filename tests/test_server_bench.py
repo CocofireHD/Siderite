@@ -10,7 +10,7 @@ import tomllib
 from pathlib import Path
 from types import SimpleNamespace
 
-from tools.server_bench import drain, parse_args, spread, spread_points
+from tools.server_bench import drain, parse_args, server_command, spread, spread_points
 from tools.server_bench import (DONE, PERF, PUMPKIN_READY, RUN_RECORD, TICK_AVERAGE, TICK_PERCENTILES, finish_profile,
                                 pumpkin_config, report_line, start_profile, work)
 
@@ -264,6 +264,21 @@ class ServerBenchProfileTests(unittest.TestCase):
             finish_profile(FakeServer([SAVED_LINE]), Path(folder), result, run=fails)
         self.assertNotIn('profile', result)
         self.assertIn('profile_error', result)
+
+
+class DirectEngineTests(unittest.TestCase):
+    def test_direct_engine_uses_the_run_folder_and_only_accepts_local_bots(self):
+        with tempfile.TemporaryDirectory() as folder:
+            root = Path(folder)
+            flags = ['--servers', 'horizon', '--engine-resources', str(root)]
+            command = server_command('horizon', root / 'test world', parse_args(flags))
+            self.assertEqual(command[command.index('--game-dir') + 1], root / 'test world')
+            self.assertEqual(command[command.index('--resources') + 1], str(root.resolve()))
+            self.assertIn('--dedicated', command)
+            with self.assertRaises(SystemExit):
+                parse_args([*flags, '--connect', '192.0.2.1'])
+            with self.assertRaises(SystemExit):
+                parse_args([*flags, '--bots-via', 'ssh other'])
 
 
 class SpreadTests(unittest.TestCase):

@@ -1,7 +1,69 @@
 # Benchmarks
 
-Horizon is designed to be a light dedicated server. This page says what has been measured, how, and
-how to reproduce it - and what has **not** been measured here.
+## 50 bots on Windows 11
+
+[![Tick times for three updated runs with 50 bots](launch/siderite-benchmark.png)](launch/50-bots.csv)
+
+The chart shows all three updated runs. The server has 50 ms per tick to sustain 20 ticks
+per second. The benchmark measures tick duration and estimates TPS from the mean.
+Each run used a fresh world and all 50 bots joined.
+
+| Build and run | Mean ms | P95 ms | P99 ms | Mean RSS, MB | Unique chunks/s | Pullbacks | Flags |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| Before 1 | 19.00 | 27.19 | 33.29 | 848 | 109.3 | 0 | 26,355 |
+| Updated 1 | 17.19 | 24.94 | 30.64 | 855 | 109.3 | 0 | 27,673 |
+| Before 2 | 18.50 | 28.32 | 36.65 | 853 | 109.5 | 0 | 27,067 |
+| Updated 2 | 24.95 | 43.85 | 57.70 | 855 | 109.5 | 0 | 27,208 |
+| Updated 3 | 16.74 | 22.95 | 29.69 | 860 | 108.9 | 0 | 22,323 |
+| Before 3 | 17.19 | 24.02 | 29.21 | 853 | 109.3 | 0 | 27,666 |
+
+The mean across the three runs rose from **18.2 to 19.6 ms per tick**. The median of
+the three run averages fell from **18.5 to 17.2 ms**. In the second updated run a
+100-tick window reached 42.7 ms on average, and another reached 88.6 ms at P99.
+The cause of those spikes is unresolved. These measurements do not establish an
+overall speedup. All six runs had zero duplicate chunk sends and zero pullbacks.
+
+The tick columns average eight reports from the server's `tick query` command per run.
+Each report covers the last 100 ticks, with samples about five seconds apart. [Raw timing samples](launch/50-bots.csv)
+are listed in observation order. Unique chunks/s counts chunks the bots had never seen.
+RSS is the engine's working set. The creative bots send synthetic movement that trips
+prediction checks. The flags column counts all anticheat records. The engine used its
+normal checks throughout. Every flag came from movement prediction.
+
+On 19 December 2026 the two builds ran on a Ryzen 5 7600X with 32 GB RAM. The baseline was
+`f8f305cfde`. The updated build adds Siderite changes through `d0078d58ea` and the
+[server backports](CHANGELOG.md#unreleased). Both builds used the Rust `fast` profile with
+parallel ticking and parallel mob spawning. View and simulation distances were 10 chunks.
+Bots joined 250 ms apart and mixed walking, exploring at four blocks per second and idling.
+The measurement lasted 36 seconds after join time and 20 seconds of warmup, with seed 12345.
+
+These short local runs describe one machine and one workload. They cannot establish
+a player limit or predict how farms, redstone, plugins or Internet latency affect a server.
+
+### Chunk queue timing
+
+In an isolated test, removing 32 entries near the front of a 3,400-entry queue took
+0.50 µs with batch compaction and 5.71 µs with repeated removal. Each sample reset
+the queue and removed positions 0, 2, …, 62. The test checked identical remaining
+entries in order. These are medians of 11 samples of 20,000 iterations each with
+Rust optimizations enabled. This measures a single operation outside the server.
+
+### Repeat from the project root in PowerShell
+
+Use your own prepared 26.3 resources and Python with `psutil` for Windows memory and CPU
+figures. The benchmark runs the engine directly in a fresh, offline loopback world.
+The test harness writes `eula.txt` in its test folder, so run it only if you accept the Minecraft EULA.
+
+```powershell
+cargo build --locked --profile fast --no-default-features -p horizon-game --bin horizon-client -p horizon-bots --bin horizon-bots --features horizon-game/upstream-parallel-mobs
+$env:HORIZON_BENCH_BIN = (Resolve-Path ./target/fast).Path
+$env:HORIZON_PARALLEL_TICK = '1'
+python tools/server_bench.py --servers horizon --engine-resources .local/horizon-client/26.3 --bots 50 --behaviour mixed --explore-speed 4 --join-every 0.25 --warmup 20 --seconds 36 --seed 12345
+```
+
+To compare builds, point `HORIZON_BENCH_BIN` at each build's binary directory and
+use the same benchmark script for both. Repeat three times for each build. The older measurements below used different
+builds and scenarios.
 
 ## What this fork measured (dev machine, 2026-12-05/07)
 

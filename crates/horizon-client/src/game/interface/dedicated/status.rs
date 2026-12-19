@@ -42,6 +42,18 @@ impl ServerState {
 }
 
 impl Game<'_> {
+    fn control_console(&mut self, state: &mut ServerState, line: &str) -> serde_json::Value {
+        // Command feedback is logged as system chat; the reply carries the text alone.
+        let output: Vec<String> = capture_log(|| self.console_line(state, line))
+            .into_iter()
+            .map(|l| {
+                l.strip_prefix("System chat: ")
+                    .map_or(l.clone(), str::to_owned)
+            })
+            .collect();
+        json!({ "output": output })
+    }
+
     /// Answers the requests waiting on the control endpoint.
     pub(super) fn poll_server_control(&mut self, state: &mut ServerState) {
         while let Some(request) = self.control.as_ref().and_then(|c| c.try_recv()) {
@@ -50,6 +62,10 @@ impl Game<'_> {
             let reply = match request.line.trim().split_once(' ') {
                 _ if request.line.trim() == "server-status" => self.server_status(state),
                 _ if request.line.trim() == "server-mods" => server_mods(),
+                _ if request.line.trim() == "server-tick-times" => json!({
+                    "end": self.clock.tick_samples_taken(),
+                    "nanos": self.clock.tick_times(),
+                }),
                 // `horizon-ctl memory`: what holds the server's memory (memory.rs).
                 _ if request.line.trim() == "memory" => self.memory_value(),
                 // A proxy reading whether it may send players here (transfer.rs).
@@ -62,17 +78,7 @@ impl Game<'_> {
                 Some((verb, rest)) if verb.starts_with("player-") => {
                     self.player_request(verb, rest)
                 }
-                Some(("console", line)) => {
-                    // Command feedback is logged as system chat; the reply carries the text alone.
-                    let output: Vec<String> = capture_log(|| self.console_command(state, line))
-                        .into_iter()
-                        .map(|l| {
-                            l.strip_prefix("System chat: ")
-                                .map_or(l.clone(), str::to_owned)
-                        })
-                        .collect();
-                    json!({ "output": output })
-                }
+                Some(("console", line)) => self.control_console(state, line),
                 // An RCON command: run as the console, with the `Rcon` source, whose feedback the
                 // operators are told of when `broadcast-rcon-to-ops` is on.
                 Some(("rcon", line)) => {
@@ -214,7 +220,8 @@ mod tests {
     fn bare_state() -> super::super::ServerState {
         use super::super::{BanList, IpBanList, Lists, OpList, SLOW_TICK_MS, WhiteList};
         use std::sync::{Arc, Mutex, mpsc};
-        let dir = std::env::temp_dir().join(format!("horizon-control-console-{}", std::process::id()));
+        let dir =
+            std::env::temp_dir().join(format!("horizon-control-console-{}", std::process::id()));
         std::fs::create_dir_all(&dir).unwrap();
         let lists = Lists {
             ops: OpList::new(dir.join("ops.json")),
@@ -235,7 +242,6 @@ mod tests {
             empty_ticks: 0,
             empty_since: None,
             given_back: 0,
-            released_at: std::time::Instant::now(),
             pause_when_empty_seconds: 0,
             ticks: Default::default(),
             paused: false,
@@ -264,13 +270,22 @@ mod tests {
         crate::game::native_guest_turn_tests::with_guests(|game| {
             use horizon_client::gamerules::vanilla::SEND_COMMAND_FEEDBACK;
             assert!(game.native_run_command("gamerule send_command_feedback false"));
-            assert!(!game.ui.rules.bool_at(SEND_COMMAND_FEEDBACK), "the rule is off");
+            assert!(
+                !game.ui.rules.bool_at(SEND_COMMAND_FEEDBACK),
+                "the rule is off"
+            );
             let mut state = bare_state();
             let reply = game.control_console(&mut state, "time query gametime");
             let text = reply["output"].to_string();
-            assert!(text.contains("The game time is"), "a success answers: {reply}");
+            assert!(
+                text.contains("The game time is"),
+                "a success answers: {reply}"
+            );
             let reply = game.control_console(&mut state, "gamerule nosuchrule");
-            assert!(!reply["output"].as_array().unwrap().is_empty(), "a failure answers: {reply}");
+            assert!(
+                !reply["output"].as_array().unwrap().is_empty(),
+                "a failure answers: {reply}"
+            );
         });
     }
 

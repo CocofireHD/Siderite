@@ -1644,7 +1644,7 @@ impl Game<'_> {
 
     /// [`Self::level_may_hold_portal`] for the End gateway: whether any loaded
     /// section has an `end_gateway` state in its palette.
-    fn level_may_hold_gateway(
+    pub(super) fn level_may_hold_gateway(
         &self,
         sections: &mut horizon_client::portal_sections::PortalSections,
     ) -> bool {
@@ -2249,6 +2249,7 @@ mod tests {
                 Tag::compound([("minecraft:custom_name", Tag::String("Seeker".into()))]);
             let (damage, extra) = horizon_client::item_data::decode_components(Some(&components));
             let thrown = ItemStack {
+                stack_id: Default::default(),
                 item: "minecraft:ender_eye".into(),
                 count: 3,
                 damage,

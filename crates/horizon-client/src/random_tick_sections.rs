@@ -29,11 +29,9 @@ impl Sections {
     /// The minimum Y of the lowest section in the set from block `min_y` up.
     pub fn from(self, min_y: i32) -> Option<i32> {
         let index = ((min_y - self.base) >> 4).max(0) as usize;
-        Sections {
-            mask: self.mask.from(index),
-            ..self
-        }
-        .next()
+        self.mask
+            .next_from(index)
+            .map(|i| self.base + i as i32 * 16)
     }
 }
 impl Iterator for Sections {
@@ -122,31 +120,33 @@ impl RandomTickSections {
     /// blocks now (`chunk_of`), so the random tick loop finds them built. A mask only tells the loop
     /// which drawn blocks to read: the draws and the ticks are the same either way, and an edit
     /// before the loop reaches a section drops its mask as usual.
-    pub fn prepare_masks(
+    pub fn prepare_masks<'a>(
         &mut self,
         keys: &[(i32, i32)],
-        chunk_of: impl Fn((i32, i32)) -> Option<Arc<Chunk>>,
+        chunk_of: impl Fn((i32, i32)) -> Option<&'a Arc<Chunk>>,
         facts: &BlockFacts,
         candidate: &(impl Fn(u32) -> bool + Sync),
     ) {
-        let mut todo: Vec<((i32, i32), usize, Arc<Chunk>)> = Vec::new();
+        // The parallel pass joins before the first block tick. Borrow just
+        // the missing sections, leaving resident chunk reference counts alone.
+        let mut todo = Vec::new();
         for &key in keys {
             let Some(chunk) = chunk_of(key) else {
                 continue;
             };
-            let cached = Self::refresh(&mut self.chunks, key, &chunk, &mut |id| {
+            let cached = Self::refresh(&mut self.chunks, key, chunk, &mut |id| {
                 facts.get(BlockStateId(id)).random_ticks
             });
             for i in cached.sections.mask.iter() {
                 if cached.masks.get(i).is_some_and(Option::is_none) {
-                    todo.push((key, i, Arc::clone(&chunk)));
+                    todo.push((key, i, &*chunk.sections[i]));
                 }
             }
         }
         let masks = crate::parallel::par_map(&todo, 128, |part, out| {
             out.extend(
-                (part.iter())
-                    .map(|(_, i, chunk)| Self::candidate_mask(&chunk.sections[*i], candidate)),
+                part.iter()
+                    .map(|(_, _, section)| Self::candidate_mask(section, candidate)),
             );
         });
         for ((key, i, _), mask) in todo.into_iter().zip(masks) {
@@ -648,12 +648,7 @@ mod tick_parity {
             }
             let keys = lit(&prepared);
             let candidate = |id| behaviours.random_tick_candidate(BlockStateId(id));
-            prep_cache.prepare_masks(
-                &keys,
-                |key| prepared.chunks.get(&key).cloned(),
-                &facts,
-                &candidate,
-            );
+            prep_cache.prepare_masks(&keys, |key| prepared.chunks.get(&key), &facts, &candidate);
             for &(x, z) in &keys {
                 // Every ticking section's mask is there before the tick asks.
                 let now = prepared.chunks[&(x, z)].clone();

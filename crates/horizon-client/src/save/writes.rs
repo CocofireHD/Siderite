@@ -42,6 +42,17 @@ impl SaveDir {
         records: Vec<((i32, i32), Record)>,
         wait: bool,
     ) -> Result<()> {
+        self.queue_tracked(folder, records, wait, None)
+    }
+
+    pub(super) fn queue_tracked(
+        &self,
+        folder: Folder,
+        records: Vec<((i32, i32), Record)>,
+        wait: bool,
+        mut persisted: Option<OnPersisted>,
+    ) -> Result<()> {
+        debug_assert!(persisted.is_none() || records.len() == 1);
         if !records.is_empty() {
             let mut batch = Vec::with_capacity(records.len());
             {
@@ -49,13 +60,13 @@ impl SaveDir {
                 for (key, record) in records {
                     let seq = self.sequence.fetch_add(1, Ordering::Relaxed);
                     pending.insert((folder, key.0, key.1), (seq, record.clone()));
-                    batch.push((key, record, seq));
+                    batch.push((key, record, seq, persisted.take()));
                 }
             }
             // After the pending writes: a search reads the new chunks from here on.
             self.outstanding
                 .portals
-                .written(folder, batch.iter().map(|(key, _, _)| *key));
+                .written(folder, batch.iter().map(|(key, ..)| *key));
             *self
                 .outstanding
                 .count
@@ -139,15 +150,24 @@ impl SaveDir {
                 // Encoding can enter a mod, and a panic there must not end the thread: the batches
                 // behind this one, and every `flush`, would wait for it forever. The batch fails.
                 let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+                    let mut callbacks = Vec::new();
                     let resolved: Vec<_> = batch
-                        .iter()
-                        .filter(|(k, _, seq)| newest(k, *seq))
-                        .filter_map(|(k, r, _)| {
-                            Some((*k, resolve_poi(&root, cache, backend.as_deref(), *k, r)?))
+                        .iter_mut()
+                        .filter(|(k, _, seq, _)| newest(k, *seq))
+                        .filter_map(|(k, r, _, persisted)| {
+                            let record = resolve_poi(&root, cache, backend.as_deref(), *k, r)?;
+                            if let Some(callback) = persisted.take() {
+                                callbacks.push(callback);
+                            }
+                            Some((*k, record))
                         })
                         .collect();
                     let records: Vec<_> = resolved.iter().map(|(k, r)| (*k, r)).collect();
-                    write_region_records(&root, cache, folder, backend.as_deref(), &records)
+                    write_region_records(&root, cache, folder, backend.as_deref(), &records)?;
+                    for callback in callbacks {
+                        callback();
+                    }
+                    Result::Ok(())
                 }))
                 .unwrap_or_else(|payload| {
                     let message = payload
@@ -162,7 +182,7 @@ impl SaveDir {
                     log::warn!("Horizon: {message}");
                     *outstanding.error.lock().unwrap() = Some(message);
                     // `reportChunkSaveFailure` for each chunk of the batch.
-                    for (k, _, _) in &batch {
+                    for (k, ..) in &batch {
                         crate::chunk_io::report_save_failure(&root, k.0, k.1, e);
                     }
                 }
@@ -170,7 +190,7 @@ impl SaveDir {
                 if result.is_ok()
                     && let Ok(mut pending) = pending.lock()
                 {
-                    for (k, _, seq) in &batch {
+                    for (k, _, seq, _) in &batch {
                         if pending.get(&(kind, k.0, k.1)).is_some_and(|p| p.0 == *seq) {
                             pending.remove(&(kind, k.0, k.1));
                         }

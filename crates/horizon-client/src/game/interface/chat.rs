@@ -3234,7 +3234,7 @@ mod enchantment_snapshot_tests {
         game.world_root = dir;
         let stack = game.reload_datapacks(false, &[]).unwrap();
         let root = game.options.resources.clone();
-        game.world_tables = game.stage_world_tables(&stack, false, &root).unwrap().0;
+        game.world_tables = game.stage_world_tables(&stack, true, &root).unwrap().0;
         assert!(
             game.world_tables.is_some(),
             "the real active table container must be available"
@@ -3251,7 +3251,9 @@ mod enchantment_snapshot_tests {
                 .unwrap()
                 .unwrap(),
         );
-        game.world_tables.as_mut().unwrap().stations.enchantments = synced.clone();
+        std::sync::Arc::get_mut(&mut game.world_tables.as_mut().unwrap().stations)
+            .expect("freshly reloaded stations")
+            .enchantments = synced.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             synced;
         assert!(
@@ -3296,7 +3298,9 @@ mod enchantment_snapshot_tests {
             assert_eq!(reg.ids("minecraft:item"), item_ids);
             assert_eq!(reg.effects, effects);
         }
-        game.world_tables.as_mut().unwrap().stations.enchantments = base.clone();
+        std::sync::Arc::get_mut(&mut game.world_tables.as_mut().unwrap().stations)
+            .expect("freshly reloaded stations")
+            .enchantments = base.clone();
         std::sync::Arc::make_mut(&mut game.world_tables.as_mut().unwrap().items).enchantments =
             base;
         assert!(

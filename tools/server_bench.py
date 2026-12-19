@@ -116,9 +116,29 @@ def cpu_seconds(text):
 def tree_usage(root):
     """RSS (bytes) and CPU seconds of a process and all its descendants.
 
-    Windows without a Unix `ps` on the PATH (Git's `usr/bin`) cannot read them: the columns read
-    0 rather than fail the run, which would throw away the whole measurement and its capture.
+    Prefer psutil on Windows. The Unix ps fallback leaves these columns at
+    zero when neither is available, preserving the rest of the measurements.
     """
+    if os.name == 'nt':
+        try:
+            import psutil
+        except ImportError:
+            pass
+        else:
+            try:
+                parent = psutil.Process(root)
+                processes = [parent, *parent.children(recursive=True)]
+            except psutil.Error:
+                return 0, 0.0
+            rss, cpu = 0, 0.0
+            for process in processes:
+                try:
+                    times = process.cpu_times()
+                    rss += process.memory_info().rss
+                    cpu += times.user + times.system
+                except psutil.Error:
+                    continue
+            return rss, cpu
     try:
         out = subprocess.run(['ps', '-A', '-o', 'pid=,ppid=,rss=,time='], capture_output=True,
                              text=True).stdout
@@ -360,6 +380,9 @@ def tick_query(server):
 
 
 def server_command(kind, directory, args):
+    if kind == 'horizon' and getattr(args, 'engine_resources', None):
+        return [BIN / f'horizon-client{EXE}', '--game-dir', directory, '--resources', args.engine_resources,
+                '--dedicated', '--nogui']
     java = ['java', f'-Xms{args.heap}', f'-Xmx{args.heap}', '-Duser.timezone=UTC']
     if kind == 'vanilla':
         _, jars, libraries = base.verify_artifacts()
@@ -561,6 +584,8 @@ def run_once(kind, bots, behaviour, args, out):
     directory.mkdir(parents=True)
     port = args.port = lab.free_port()
     props = dict(PROPERTIES, **{'server-port': str(port), 'level-seed': str(args.seed)})
+    if getattr(args, 'engine_resources', None):
+        props['server-ip'] = '127.0.0.1'
     if args.ground:
         props.update({'level-type': 'minecraft\\:flat', 'generate-structures': 'false', 'gamemode': 'survival'})
     (directory / 'server.properties').write_text(''.join(f'{k}={v}\n' for k, v in props.items()))
@@ -590,7 +615,7 @@ def run_once(kind, bots, behaviour, args, out):
         total = bots * args.join_every + args.warmup + args.seconds
         # The summary comes back on stdout after the per-second lines, so it works over ssh too.
         # No bots: the idle server, measured the same way.
-        bot_process = subprocess.Popen(['true'] if bots == 0 else [
+        bot_process = subprocess.Popen([sys.executable, '-c', 'pass'] if bots == 0 else [
              *bots_command(args), '--server', f'{args.connect}:{port}', '--bots', str(bots),
              '--behaviour', behaviour, '--join-every', str(args.join_every), '--seconds', str(int(total)),
              '--seed', str(args.seed), '--report', '-',
@@ -781,7 +806,19 @@ def parse_args(argv=None):
                              "--profile=--no-samples) and attach the run's record to the capture")
     parser.add_argument('--repeat', type=int, default=1,
                         help='rounds: every server and bot count once per round, the servers alternated')
+    parser.add_argument('--engine-resources', metavar='DIR',
+                        help='run the source-built Horizon engine directly on loopback with these prepared '
+                             'resources and its own anticheat defaults, without the supervisor')
     args = parser.parse_args(argv)
+    if args.engine_resources is not None:
+        if args.servers != 'horizon' or args.bots_via or args.connect != '127.0.0.1':
+            parser.error('--engine-resources requires --servers horizon and local bots on 127.0.0.1')
+        if args.dab or args.anticheat:
+            parser.error('--dab and --anticheat require the supervisor')
+        resources = Path(args.engine_resources).resolve()
+        if not resources.is_dir():
+            parser.error(f'prepared resources directory missing: {resources}')
+        args.engine_resources = str(resources)
     if args.spread < 0:
         parser.error('--spread is the side of the square in blocks, 0 (off) or more')
     return args
@@ -791,6 +828,11 @@ def main():
     args = parse_args()
     args.pumpkin_files = None
     out = lab.LOCAL / 'server-bench'
+    if args.engine_resources:
+        # A direct engine run gets its own fresh world and logs.
+        import tempfile
+        out.mkdir(parents=True, exist_ok=True)
+        out = Path(tempfile.mkdtemp(prefix='engine-', dir=out))
     out.mkdir(parents=True, exist_ok=True)
     runs = []
     for round_ in range(args.repeat):
@@ -811,7 +853,8 @@ def main():
         'versions': versions(args.servers.split(',')),
         'settings': {**{k: v for k, v in vars(args).items() if k != 'pumpkin_files'}, 'out': str(args.out),
                      'pumpkin': str(args.pumpkin) if args.pumpkin else None,
-                     'capture': str(args.capture) if args.capture else None, 'properties': PROPERTIES},
+                     'capture': str(args.capture) if args.capture else None,
+                     'properties': dict(PROPERTIES, **{'server-ip': '127.0.0.1'}) if args.engine_resources else PROPERTIES},
         'runs': runs,
         'work': work(runs),
     }

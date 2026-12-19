@@ -436,7 +436,13 @@ fn replace_block_entities(
                 .get(&(x, y, z))
                 .is_some_and(|e| e.fits(&now))
         {
-            world.block_entities.remove(&(x, y, z));
+            // `Level.removeBlockEntity`: what the level keeps beside the entity (its name,
+            // lock, components and pending loot) goes with it, so the next one starts bare.
+            if world.block_entities.remove(&(x, y, z)).is_some() {
+                world.block_names.remove(&(x, y, z));
+                world.forget_block_entity_source((x, y, z));
+            }
+            world.clear_block_stack_id((x, y, z));
             if let Some(entity) = new_entity(&now) {
                 world.block_entities.insert((x, y, z), entity);
             }

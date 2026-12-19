@@ -44,7 +44,19 @@ impl Game<'_> {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
             }
         }
-        self.player_autosaves.writes_finished()
+        let finished = self.player_autosaves.writes_finished()?;
+        if finished && self.submitted_provenance_saves != 0 {
+            let count = std::mem::take(&mut self.submitted_provenance_saves);
+            self.publish_provenance_census(
+                horizon_core::provenance::Pass::Save,
+                &self.pending_provenance_saves[..count],
+            );
+            self.pending_provenance_saves.drain(..count);
+            if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+                sink.flush(horizon_core::provenance::Flush::Save);
+            }
+        }
+        Ok(finished)
     }
 
     pub(super) fn save_game_metadata(&mut self) -> Result<()> {
@@ -105,7 +117,14 @@ impl Game<'_> {
         {
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
-            host.hub.guests.update_all(|g| {
+            use horizon_core::provenance::{Pass, Place};
+            let tick = host.hub.ticks;
+            let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+            let (guests, mut provenance) = host.hub.provenance_parts();
+            // With provenance the files are written to the disk all at once below, and each seal
+            // observed once its file is there: the same view, in the same tick.
+            let mut sealed = Vec::new();
+            guests.update_all(|g| {
                 if g.placed {
                     // Read-only fixture input, correlated with the real save receipt.
                     // Keep this identical on the untouched/fixed selector builds.
@@ -118,9 +137,30 @@ impl Game<'_> {
                                 "progress":g.advancements.to_json(&self.adv.tree, horizon_world::DATA_VERSION)})
                         );
                     }
-                    self.player_autosaves.enqueue(g, &self.world_root);
+                    if let Some(provenance) = provenance.as_deref_mut() {
+                        let mut view = provenance.census_view(&max_stack);
+                        view.player(g, true, false);
+                        view.saved_vehicle(g);
+                        sealed.push((g.conn, view.finish()));
+                    } else {
+                        self.player_autosaves.enqueue(g, &self.world_root);
+                    }
                 }
             });
+            if let Some(provenance) = provenance {
+                let players: Vec<_> = (sealed.into_iter())
+                    .filter_map(|(conn, held)| {
+                        guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
+                    })
+                    .collect();
+                self.player_autosaves.save_disk_sealed(
+                    players,
+                    &self.world_root,
+                    |player, held| {
+                        provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
+                    },
+                );
+            }
         }
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
             && let Some(host) = self.lan.as_ref()
@@ -157,10 +197,14 @@ impl Game<'_> {
         if dedicated {
             dedicated::events::record_server("saving", serde_json::json!({}));
         }
-        self.save_level(wait)?;
-        self.save_parked_levels(wait)?;
+        // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
+        // until save_game_metadata has durably written the matching player files, so a crash in
+        // between cannot make an older player file look authoritative without an alert.
+        self.save_level_pass(wait, wait, None, false)?;
+        self.save_parked_levels(wait, false)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(wait);
+        self.submitted_provenance_saves = self.pending_provenance_saves.len();
+        self.finish_player_autosaves(wait)?;
         self.native_world_saved(wait);
         if dedicated {
             dedicated::events::record_server("saved", serde_json::json!({}));
@@ -189,9 +233,10 @@ impl Game<'_> {
         if self.save_level_capped(AUTOSAVE_PASS_CHUNKS)? {
             return Ok(false);
         }
-        self.save_parked_levels(false)?;
+        self.save_parked_levels(false, false)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(false);
+        self.submitted_provenance_saves = self.pending_provenance_saves.len();
+        self.finish_player_autosaves(false)?;
         self.native_world_saved(false);
         if self.is_dedicated_server() {
             dedicated::events::record_server("saved", serde_json::json!({}));

@@ -325,6 +325,7 @@ impl SectionCoder {
     fn wire(&self, section: &Section) -> (Arc<[u8]>, Entities) {
         let (encoded, entities) = self.section(section);
         let mut w = horizon_protocol::buf::Writer::new();
+        w.data.reserve(encoded.wire_size());
         encoded.write(&mut w);
         (w.data.into(), entities.into())
     }
@@ -376,12 +377,12 @@ impl SectionCoder {
         } else {
             let mut unpacked = [0u32; BLOCKS];
             section.unpack(&mut unpacked);
-            let mut values = Vec::with_capacity(BLOCKS);
+            let mut values = [0i32; BLOCKS];
             for (i, &v) in unpacked.iter().enumerate() {
                 if count(v, 1) {
                     entities.push((i as u16, v));
                 }
-                values.push(v as i32);
+                values[i] = v as i32;
             }
             Paletted::from_values(&values, Strategy::Blocks, global_bits)
         };
@@ -412,7 +413,10 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
-        let values: Vec<i32> = (0..BIOMES).map(|j| net(section.biomes.get(j))).collect();
+        let mut values = [0i32; BIOMES];
+        for (j, v) in values.iter_mut().enumerate() {
+            *v = net(section.biomes.get(j));
+        }
         Paletted::from_values(&values, Strategy::Biomes, self.biome_bits)
     }
 }
@@ -573,6 +577,7 @@ impl TerrainEncoder {
                 // Even a replacement that has the same entity kind must not expose the original tag.
                 entities.retain(|&(i, state)| original[usize::from(i)] == state);
                 let mut writer = Writer::new();
+                writer.data.reserve(encoded.wire_size());
                 encoded.write(&mut writer);
                 Some((writer.data.into(), entities.into()))
             })
@@ -1943,7 +1948,13 @@ pub fn pot_tag(chunk: &Chunk, pos: (i32, i32, i32)) -> Option<Tag> {
     })?;
     let entries: Vec<_> = ["sherds", "LootTable", "LootTableSeed", "item"]
         .into_iter()
-        .filter_map(|k| Some((k, at.get(k)?.clone())))
+        .filter_map(|k| {
+            let mut value = at.get(k)?.clone();
+            if k == "item" {
+                crate::save::strip_provenance(&mut value);
+            }
+            Some((k, value))
+        })
         .collect();
     (!entries.is_empty()).then(|| Tag::compound(entries))
 }
@@ -2094,6 +2105,7 @@ fn write_light(lights: &[(usize, SectionLight)], sky: bool, w: &mut Writer) {
 mod tests {
     use super::*;
     use crate::chunk::{MIN_Y, SECTIONS};
+    use crate::fast_hash::FxHashMap;
     use horizon_core::nbt::JavaString;
     use horizon_protocol::packets::play;
 
@@ -2156,7 +2168,7 @@ mod tests {
             found
         };
         let sent = |chunk: &Chunk| {
-            let packet = encoder.encode(chunk, &HashMap::new());
+            let packet = encoder.encode(chunk, &FxHashMap::default());
             let infos = packet.chunk.block_entities;
             infos
                 .iter()
@@ -2250,7 +2262,7 @@ mod tests {
         let mut machine = ModBlockEntity::new("test:machine".into(), Default::default());
         machine.nbt.insert("active".into(), Tag::Byte(1));
         machine.nbt.insert("recipe".into(), Tag::Int(7));
-        let mut block_entities = HashMap::from([
+        let mut block_entities = FxHashMap::from_iter([
             (
                 (1, MIN_Y + 2, 3),
                 BlockEntity::Mod(Box::new(machine.clone())),
@@ -2336,7 +2348,7 @@ mod tests {
             },
         );
         machine.set_client_update_fields(Compound::from([effect.clone()]));
-        let entities = HashMap::from([(pos, BlockEntity::Mod(Box::new(machine)))]);
+        let entities = FxHashMap::from_iter([(pos, BlockEntity::Mod(Box::new(machine)))]);
         let plain = Tag::Compound(Compound::from([progress.clone()]));
         for _ in 0..2 {
             let sent = encoder.encode(&chunk, &entities).chunk.block_entities;
@@ -2430,7 +2442,7 @@ mod tests {
             hanging: true,
             ..Default::default()
         };
-        let block_entities = HashMap::from([
+        let block_entities = FxHashMap::from_iter([
             (notice, BlockEntity::Sign(sign.clone())),
             (lantern, BlockEntity::Sign(hanging.clone())),
             (casing, BlockEntity::Sign(sign.clone())),
@@ -2465,7 +2477,7 @@ mod tests {
         assert!(
             matches!((&loaded, &entity), (BlockEntity::Sign(a), BlockEntity::Sign(b)) if a == b)
         );
-        let changed = HashMap::from([(notice, entity)]);
+        let changed = FxHashMap::from_iter([(notice, entity)]);
         for encoder in [encoder.detached(), encoder] {
             let sent = encoder.encode(&chunk, &changed).chunk.block_entities;
             assert_eq!(
@@ -2486,6 +2498,80 @@ mod tests {
         let mut w = horizon_protocol::buf::Writer::new();
         encoder.coder.section(section).0.write(&mut w);
         w.data
+    }
+
+    #[test]
+    fn provenance_pot_update_bytes_hide_outer_and_nested_stack_ids() {
+        use crate::items::ItemStack;
+        use horizon_core::provenance::{StackId, with_disk_codec};
+
+        let encode = |outer, inner| {
+            let mut item = ItemStack::new("minecraft:shulker_box", 1);
+            let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+            item.stack_id = outer;
+            sword.stack_id = inner;
+            item.data_mut().container.push((0, sword));
+            let saved = with_disk_codec(|| crate::save::item_to_nbt(&item));
+            let mut chunk = Chunk::empty(0, 0);
+            Arc::make_mut(chunk.saved.get_or_insert_default())
+                .block_entities
+                .push(Tag::compound([
+                    ("id", Tag::String("minecraft:decorated_pot".into())),
+                    ("x", Tag::Int(0)),
+                    ("y", Tag::Int(64)),
+                    ("z", Tag::Int(0)),
+                    ("item", saved.clone()),
+                ]));
+            let tag = pot_tag(&chunk, (0, 64, 0)).unwrap();
+            let bytes = horizon_core::nbt::write_network(&tag, Default::default()).unwrap();
+            (saved, bytes)
+        };
+        let (plain, plain_bytes) = encode(StackId::NONE, StackId::NONE);
+        let (tracked, tracked_bytes) = encode(StackId::new(5, 32), StackId::new(5, 33));
+        assert_ne!(plain, tracked, "fixture actually stores both identities");
+        assert_eq!(tracked_bytes, plain_bytes);
+    }
+
+    #[test]
+    fn provenance_chunk_packet_keeps_disk_ids_private() {
+        use crate::items::ItemStack;
+        use horizon_core::provenance::StackId;
+        let states = ["minecraft:air", "minecraft:chest", "minecraft:oak_shelf"]
+            .map(|name| (Arc::<str>::from(name), false));
+        let builtin = Builtin::parse(
+            r#"{"minecraft:block_entity_type":{"entries":{"minecraft:chest":{"protocol_id":1},"minecraft:shelf":{"protocol_id":2}}}}"#,
+        ).unwrap();
+        let mut encoder = ChunkEncoder::new(states, &builtin, &[], &[]);
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(0, 64, 0, 1);
+        chunk.set(1, 64, 0, 2);
+        let untracked = ItemStack::new("minecraft:netherite_sword", 1);
+        let mut tracked = untracked.clone();
+        tracked.stack_id = StackId::new(5, 32);
+        let encode = |encoder: &mut ChunkEncoder, item: ItemStack| {
+            let chest = BlockEntity::Chest(vec![Some(item.clone())]);
+            let shelf = BlockEntity::Shelf(Box::new(crate::chunk::block_entity::Shelf {
+                items: [Some(item), None, None],
+                ..Default::default()
+            }));
+            let entities = FxHashMap::from_iter([((0, 64, 0), chest), ((1, 64, 0), shelf)]);
+            let sent = encoder.encode(&chunk, &entities).chunk.block_entities;
+            assert!(
+                !sent.is_empty(),
+                "shelf stack must be transmitted by the chunk packet"
+            );
+            sent.into_iter()
+                .map(|entity| entity.tag)
+                .collect::<Vec<_>>()
+        };
+        let plain = encode(&mut encoder, untracked);
+        let tracked = encode(&mut encoder, tracked);
+        assert_eq!(tracked, plain);
+        assert!(
+            tracked
+                .iter()
+                .all(|tag| !format!("{tag:?}").contains("horizon:stack_id"))
+        );
     }
 
     #[test]
@@ -2575,7 +2661,10 @@ mod tests {
         }
         for c in [&a, &b] {
             let expected: Vec<u8> = c.sections.iter().flat_map(|s| fresh(&encoder, s)).collect();
-            assert_eq!(encoder.encode(c, &HashMap::new()).chunk.buffer, expected);
+            assert_eq!(
+                encoder.encode(c, &FxHashMap::default()).chunk.buffer,
+                expected
+            );
         }
     }
 
@@ -2599,7 +2688,7 @@ mod tests {
         let encoder = encoder();
         let mut chunk = Chunk::empty(0, 0);
         chunk.set(1, MIN_Y + 2, 3, 1);
-        let before = encoder.encode(&chunk, &HashMap::new());
+        let before = encoder.encode(&chunk, &FxHashMap::default());
         assert_eq!(encoder.occupied(&chunk), SectionMask::single(0));
         assert_eq!(
             &*encoder.section_wire(&chunk.sections[0]).0,
@@ -2609,7 +2698,7 @@ mod tests {
         chunk.set(4, MIN_Y + 20, 4, 2);
         chunk.set(1, MIN_Y + 2, 3, 0);
         assert_eq!(encoder.occupied(&chunk), SectionMask::single(1));
-        let after = encoder.encode(&chunk, &HashMap::new());
+        let after = encoder.encode(&chunk, &FxHashMap::default());
         assert_ne!(before.chunk.buffer, after.chunk.buffer);
         let mut expected = Vec::new();
         for s in &chunk.sections {
@@ -2647,16 +2736,16 @@ mod tests {
         let mut chunk = Chunk::empty(0, 0);
         let mut light = Box::new([0x5Au8; 4096]);
         Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light.clone());
-        let first = encoder.encode(&chunk, &HashMap::new()).light;
+        let first = encoder.encode(&chunk, &FxHashMap::default()).light;
         assert_eq!(first, light_data(&chunk.sections, SectionMask::ALL));
         // Relighting moves the section, so the cached layers aren't reused.
         light[7] = 0xF3;
         Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light);
-        let second = encoder.encode(&chunk, &HashMap::new()).light;
+        let second = encoder.encode(&chunk, &FxHashMap::default()).light;
         assert_ne!(first, second);
         assert_eq!(second, light_data(&chunk.sections, SectionMask::ALL));
         // Sent again unchanged (a player coming back in range), the same light.
-        assert_eq!(encoder.encode(&chunk, &HashMap::new()).light, second);
+        assert_eq!(encoder.encode(&chunk, &FxHashMap::default()).light, second);
     }
 
     /// A light update carries the layers of the sections that changed, and
@@ -2775,7 +2864,7 @@ mod tests {
             chunk.set(x, y, z, state);
         }
         // A sign's update tag goes with the column.
-        let mut entities = HashMap::new();
+        let mut entities = FxHashMap::default();
         entities.insert(
             (-7 * 16 + 8, 64, 12 * 16 + 1),
             BlockEntity::Sign(crate::signs::SignData::default()),
@@ -2946,9 +3035,9 @@ mod tests {
             &[],
             &[],
         );
-        let overworld = encoder.encode(&chunk, &HashMap::new());
+        let overworld = encoder.encode(&chunk, &FxHashMap::default());
         encoder.set_dimension(LevelShape::NETHER);
-        let nether = encoder.encode(&chunk, &HashMap::new());
+        let nether = encoder.encode(&chunk, &FxHashMap::default());
         // An all-air section is the same bytes wherever it is.
         let per_section = overworld.chunk.buffer.len() / SECTIONS;
         assert_eq!(nether.chunk.buffer.len(), per_section * 16);
@@ -2970,9 +3059,9 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, shape.column());
         chunk.set(3, 2000, 4, 1);
         let mut encoder = encoder();
-        let vanilla = encoder.encode(&Chunk::empty(0, 0), &HashMap::new());
+        let vanilla = encoder.encode(&Chunk::empty(0, 0), &FxHashMap::default());
         encoder.set_dimension(shape);
-        let tall = encoder.encode(&chunk, &HashMap::new());
+        let tall = encoder.encode(&chunk, &FxHashMap::default());
         // 131 sections, one of them holding stone instead of air: longer than
         // 131 air sections, and the sky light layers reach one above the top.
         let per_section = vanilla.chunk.buffer.len() / SECTIONS;

@@ -125,6 +125,35 @@ pub(super) struct DyingDrops<'a> {
     pub(super) source: Option<HurtSource<'a>>,
     /// Whether a player hurt it within 100 ticks.
     pub(super) recently_hit: bool,
+    pub(super) mint: Option<MobMint>,
+}
+
+pub(super) struct MobMint {
+    actor: horizon_core::provenance::Actor,
+    transfers: std::cell::RefCell<Vec<ItemStack>>,
+}
+
+impl MobMint {
+    fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
+        let mut remaining = stack.count;
+        for old in self.transfers.borrow_mut().iter_mut() {
+            if remaining == 0 {
+                break;
+            }
+            if old.same_item_same_components(stack) {
+                let moved = remaining.min(old.count);
+                old.count -= moved;
+                remaining -= moved;
+            }
+        }
+        let pos = pos.map(|coordinate| coordinate.floor() as i32);
+        let source = horizon_core::provenance::MintSource::MobDrop;
+        if remaining == stack.count {
+            game.provenance_minted([stack], source, self.actor, pos);
+        } else if remaining != 0 {
+            game.provenance_minted_count_by(stack, remaining, source, self.actor, pos);
+        }
+    }
 }
 
 /// A sound a native mod queued, sent when the host is free.
@@ -1851,7 +1880,10 @@ impl Game<'_> {
         mut velocity: impl FnMut(&mut Self) -> Option<[f64; 3]>,
     ) {
         let Some(source) = &dying.source else {
-            for (stack, position, age) in stacks {
+            for (mut stack, position, age) in stacks {
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut stack, position);
+                }
                 let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
                 let motion = velocity(self).unwrap_or(random.velocity);
@@ -1912,9 +1944,12 @@ impl Game<'_> {
         if cancel {
             return;
         }
-        for drop in drops {
+        for mut drop in drops {
             if drop.stack.count > 0 && &*drop.stack.item != "minecraft:air" {
-                self.add_item_drop(drop);
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut drop.stack, drop.position);
+                }
+                self.spawn_prepared_drop(drop);
             }
         }
     }
@@ -2364,13 +2399,10 @@ impl Game<'_> {
                 MobEvent::Sound(name, at, volume, pitch) => {
                     self.audio.play(&full_id(name), Some(at), volume, pitch)
                 }
-                MobEvent::SourcedSound(name, source, at, volume, pitch) => self.audio.play_on(
-                    source.index(),
-                    &full_id(name),
-                    Some(at),
-                    volume,
-                    pitch,
-                ),
+                MobEvent::SourcedSound(name, source, at, volume, pitch) => {
+                    self.audio
+                        .play_on(source.index(), &full_id(name), Some(at), volume, pitch)
+                }
                 MobEvent::ProfessionWorkSound(name, at, volume, pitch) => {
                     self.audio.play(&name, Some(at), volume, pitch)
                 }
@@ -3102,6 +3134,7 @@ impl Game<'_> {
                     // land apart.
                     self.spawn_item_own(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count,
                             damage: 0,
@@ -5756,7 +5789,11 @@ impl Game<'_> {
                                 let victim = self.mob_entity(m);
                                 let weapon =
                                     p.arrow.as_ref().and_then(|a| a.fired_from_weapon.as_ref());
-                                match arrow.arrow.as_mut().and_then(|a| a.pierced_and_killed.as_mut()) {
+                                match arrow
+                                    .arrow
+                                    .as_mut()
+                                    .and_then(|a| a.pierced_and_killed.as_mut())
+                                {
                                     Some(list) => {
                                         if killed {
                                             list.push(victim);
@@ -5764,7 +5801,9 @@ impl Game<'_> {
                                         let victims = list.clone();
                                         self.trigger_killed_by_arrow(&victims, weapon);
                                     }
-                                    None if killed => self.trigger_killed_by_arrow(&[victim], weapon),
+                                    None if killed => {
+                                        self.trigger_killed_by_arrow(&[victim], weapon)
+                                    }
                                     None => {}
                                 }
                             }
@@ -6113,7 +6152,10 @@ impl Game<'_> {
                         self.spawn_mob_raw("minecraft:endermite", [from.x, from.y, from.z], false);
                     }
                     // ServerPlayer.teleport: removeVehicle before the placement.
-                    let origin = self.player.as_ref().map(|pl| [pl.position.x, pl.position.y, pl.position.z]);
+                    let origin = self
+                        .player
+                        .as_ref()
+                        .map(|pl| [pl.position.x, pl.position.y, pl.position.z]);
                     section_steps::teleport_player(self, to);
                     if let Some(origin) = origin {
                         self.acting_teleport_cause(origin, "ender_pearl");
@@ -6606,9 +6648,9 @@ impl Game<'_> {
             && let Some((bucket, sound)) = bucketable(self.mobs[index].species())
         {
             let mut filled = ItemStack::new(bucket, 1);
-            filled.extra = Some(Box::new(horizon_client::entity_nbt::bucket_components(
-                &self.mobs[index],
-            )));
+            filled.extra = Some(std::sync::Arc::new(
+                horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+            ));
             self.audio
                 .play(sound, Some(self.mobs[index].center()), 1.0, 1.0);
             self.trigger_item("minecraft:filled_bucket", &filled);
@@ -7420,6 +7462,7 @@ impl Game<'_> {
         }
         if let Some(g) = give {
             let mut stack = ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: g.into(),
                 count: 1,
                 damage: 0,
@@ -8907,6 +8950,7 @@ fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
 /// A generated loot stack as a Horizon item stack.
 pub(super) fn from_loot(stack: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(stack.item.as_str()),
         count: stack.count.max(1) as u32,
         damage: stack.damage.max(0) as u32,
@@ -9198,9 +9242,7 @@ mod local_sound_event_tests {
             Some(&1)
         );
         assert_eq!(
-            game.audio
-                .heard
-                .get("minecraft:block.amethyst_block.chime"),
+            game.audio.heard.get("minecraft:block.amethyst_block.chime"),
             Some(&1)
         );
         let shared = game.audio.capture.as_ref().unwrap();

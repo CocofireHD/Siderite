@@ -1,7 +1,32 @@
 # Announcement drafts
 
-All of them keep the same three facts, because a launch that hides them gets torn apart:
-**you need your own Minecraft copy**, **Java plugins do not run**, and **it is early**.
+## X launch post
+
+Publish the tested source first. Attach [siderite-benchmark.png](siderite-benchmark.png).
+
+> I threw 50 bots at a Minecraft server written in Rust. Three runs on my PC averaged 19.6 ms per tick. Run 2 got messy.
+>
+> Meet Siderite, my early server fork of Horizon. Bring your own copy of Java Edition 26.3. No Java plugins.
+>
+> https://github.com/CocofireHD/Siderite
+
+**Image description**
+
+Three local runs with 50 bots on Windows. Runs 1 and 3 stayed between 13 and 22 ms
+per tick on average. Run 2 peaked at 42.7 ms in one sample. The dashed line marks
+the 50 ms budget for 20 ticks per second.
+
+**First reply**
+
+> Ryzen 5 7600X, 10-chunk view and simulation. All 50 bots joined every run. Scripted movement triggered prediction flags but zero pullbacks. One window hit 88.6 ms at P99.
+>
+> What should I stress next, a redstone clock or a mob farm?
+>
+> https://github.com/CocofireHD/Siderite/blob/main/BENCHMARKS.md
+
+## Earlier launch drafts
+
+These notes describe v0.1.0. Use the current README for setup.
 
 ## GitHub release (v0.1.0 notes)
 

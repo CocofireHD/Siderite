@@ -5,7 +5,7 @@
     "headers": [],
     "body": {
       "phase": "stopped",
-      "version": "0.1.0",
+      "version": "$VERSION",
       "pid": "<dynamic>",
       "uptime_seconds": "<dynamic>",
       "engine_pid": null,

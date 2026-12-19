@@ -11,17 +11,18 @@ mod glide_landing_tests;
 mod glide_motion_tests;
 mod ground_claim_tests;
 mod impulse_grace_tests;
-mod moved_too_quickly_tests;
 mod live_player_limit_tests;
 mod main_hand_tests;
 mod may_fly_float_tests;
 mod menu_sync_tests;
 mod move_obstacle_tests;
+mod moved_too_quickly_tests;
 mod ordered_inbox_tests;
 mod pending_move_bound_tests;
 mod pending_move_scope_tests;
 mod pending_move_tests;
 mod pong_tests;
+mod provenance_tests;
 mod skin_outer_layer_tests;
 mod sound_tests;
 mod terrain_send_bench;
@@ -1504,7 +1505,7 @@ fn equipment_is_converted_again_only_when_a_stack_changes() {
     let mut component_stack = ItemStack::new("minecraft:stone", 3);
     let mut data = crate::item_data::StackData::default();
     data.repair_cost = 7;
-    component_stack.extra = Some(Box::new(data));
+    component_stack.extra = Some(std::sync::Arc::new(data));
     hub.guests
         .update(0, |g| g.inventory[0] = Some(component_stack.clone()));
     assert!(
@@ -2905,6 +2906,24 @@ fn a_player_list_is_split_into_packets_that_fit_the_frame() {
         info_batches(Hub::INFO_ACTIONS, Vec::new()),
         vec![Vec::<play::PlayerInfo>::new()]
     );
+}
+
+#[test]
+fn removing_a_batch_keeps_unsent_chunks_in_priority_order() {
+    let keys = [(0, 0), (1, 0), (0, 1), (-1, 0), (0, -1), (1, 1)];
+    for (selected, remaining) in [
+        (&[][..], &[0usize, 1, 2, 3, 4, 5][..]),
+        (&[1, 2, 3], &[0, 4, 5]),
+        (&[0, 2, 5], &[1, 3, 4]),
+        (&[0, 1, 2, 3, 4, 5], &[]),
+    ] {
+        let mut queue = keys.to_vec();
+        remove_batch(&mut queue, selected);
+        assert_eq!(
+            queue,
+            remaining.iter().map(|&i| keys[i]).collect::<Vec<_>>()
+        );
+    }
 }
 
 /// `requeue` as it was, scanning the queue for each chunk of the view.

@@ -47,6 +47,7 @@ pub mod ping_ledger;
 pub mod player_shown;
 pub mod playerdata;
 pub mod prediction;
+pub mod provenance;
 pub mod recipe_snapshot;
 pub mod recipes;
 mod recording;

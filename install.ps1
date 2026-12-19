@@ -1,19 +1,31 @@
-# Builds the server-only Horizon from this repository and installs horizon-server,
+# Builds Siderite from this repository and installs horizon-server,
 # horizon-engine and horizon-prepare into $Prefix\bin (default %LOCALAPPDATA%\HorizonServer).
 # Needs Rust 1.95+ (https://rustup.rs). See docs/hosting.md for the server itself.
-param([string]$Prefix = "$env:LOCALAPPDATA\HorizonServer")
+param(
+    [string]$Prefix = "$env:LOCALAPPDATA\HorizonServer",
+    [ValidateSet('release', 'fast')][string]$Profile = 'release'
+)
 $ErrorActionPreference = 'Stop'
 if (-not (Get-Command cargo -ErrorAction SilentlyContinue)) {
     throw 'install: Rust (cargo) is needed: https://rustup.rs'
 }
-$here = Split-Path -Parent $MyInvocation.MyCommand.Path
-Set-Location $here
-cargo build --release -p horizon-server -p horizon-game --no-default-features --bin horizon-client
-cargo build --release -p horizon-prepare
-$bin = Join-Path $Prefix 'bin'
-New-Item -ItemType Directory -Force $bin | Out-Null
-Copy-Item 'target\release\horizon-server.exe' $bin -Force
-Copy-Item 'target\release\horizon-client.exe' (Join-Path $bin 'horizon-engine.exe') -Force
-Copy-Item 'target\release\horizon-prepare.exe' $bin -Force
-Write-Host "Installed into ${bin}: horizon-server, horizon-engine, horizon-prepare"
-Write-Host 'Next: prepare the game files (docs/hosting.md), then: horizon-server init && horizon-server run'
+$bin = $ExecutionContext.SessionState.Path.GetUnresolvedProviderPathFromPSPath((Join-Path $Prefix 'bin'))
+Push-Location -LiteralPath $PSScriptRoot
+try {
+    $target = if ($env:CARGO_TARGET_DIR) { $env:CARGO_TARGET_DIR } else { 'target' }
+    cargo build --locked --profile $Profile --target-dir $target --no-default-features `
+        -p horizon-server --bin horizon-server -p horizon-prepare --bin horizon-prepare `
+        -p horizon-game --bin horizon-client --features horizon-game/upstream-parallel-mobs
+    if ($LASTEXITCODE -ne 0) {
+        throw "Siderite build failed (cargo exit $LASTEXITCODE). No files installed."
+    }
+    $output = Join-Path $target $Profile
+    New-Item -ItemType Directory -Force -Path $bin | Out-Null
+    Copy-Item -LiteralPath (Join-Path $output 'horizon-server.exe') -Destination $bin -Force
+    Copy-Item -LiteralPath (Join-Path $output 'horizon-client.exe') -Destination (Join-Path $bin 'horizon-engine.exe') -Force
+    Copy-Item -LiteralPath (Join-Path $output 'horizon-prepare.exe') -Destination $bin -Force
+    Write-Host "Installed Siderite in $bin"
+    Write-Host 'Follow the setup steps in README.md to prepare Minecraft 26.3 and start the server.'
+} finally {
+    Pop-Location
+}

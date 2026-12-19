@@ -20,7 +20,8 @@ docs say plainly what they know (`docs/hosting.md`, `docs/api/server.md` "Not th
 - The web panel and control API must stay on loopback or a tailnet (no TLS on the panel).
 - Vanilla's management protocol and the control API do not cover everything vanilla does; a kick's
   translatable message is sent as its key.
-- No published release or Docker image in this fork yet: build from source (see README).
+- For these unreleased changes, build from source using the [setup guide](README.md).
+  The Docker image also builds locally.
 
 ## Gameplay parity (upstream-documented)
 
@@ -45,7 +46,8 @@ These were reported but could not be reproduced in the stripped build with scrip
 repro (client logs, coordinates, steps) is needed before they can be fixed:
 
 - A wall appearing in front of a player flying with an elytra.
-- Riptide not launching while touching blocks.
+- Riptide not launching while touching blocks. The grounded lift now uses collision
+  resolution. The original player report still needs exact steps and a location.
 - Spears doing no damage to players: the plain spear jab *did* damage scripted players in tests;
   the charged (hold-use) mode is untested.
 - Beds bouncing like slime blocks: measured here, a bed bounces lower (its own 0.75 restitution)
