@@ -490,11 +490,31 @@ def start_profile(server, kind, args):
     return True
 
 
-def finish_profile(server, directory, result, run=subprocess.run):
+def record_profile_rate(capture, result, seconds, run=subprocess.run):
+    """Use completed ticks per elapsed second when the profile covers the whole run."""
+    try:
+        reply = run([PERF, 'query', 'meta', capture], check=True, capture_output=True, encoding='utf-8')
+        meta = json.loads(reply.stdout)['rows'][0]
+        ticks, elapsed = meta['timing']['count'], meta['seconds']
+        if not isinstance(ticks, int) or ticks < 0 or not 0 < elapsed < float('inf'):
+            raise ValueError('invalid tick count or elapsed time')
+    except (subprocess.CalledProcessError, OSError, ValueError, KeyError, TypeError, IndexError) as e:
+        result['profile_timing_error'] = str(e)
+        return
+    rate = round(ticks / elapsed, 2)
+    result.update(profile_ticks=ticks, profile_seconds=elapsed, profile_tps=rate)
+    # A report can stop early, in particular at REPORT_MAX_SECONDS.
+    if seconds <= REPORT_MAX_SECONDS and elapsed >= seconds:
+        result.update(tps_estimate=result.get('tps'), tps=rate)
+
+
+def finish_profile(server, directory, result, run=subprocess.run, *, seconds=None):
     """Waits for the capture and attaches the run's record to it; a failure is noted, the run stands."""
     try:
         server.wait_for(SAVED.pattern, 120)
         capture = saved_capture(server.since(0), directory)
+        if seconds is not None:
+            record_profile_rate(capture, result, seconds, run)
         attach_run(capture, {k: v for k, v in result.items() if k != 'bots_failed'}, directory, run)
         result['profile'] = str(capture)
     except (RuntimeError, subprocess.CalledProcessError, OSError) as e:
@@ -729,7 +749,7 @@ def run_once(kind, bots, behaviour, args, out):
             'tick_queries': len(ticks),
         })
         if profiling:
-            finish_profile(server, directory, result)
+            finish_profile(server, directory, result, seconds=args.seconds)
     except Exception as e:  # a failed run is reported, and the next one still runs
         result['error'] = str(e)
     finally:

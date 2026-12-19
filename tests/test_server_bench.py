@@ -246,6 +246,34 @@ class ServerBenchProfileTests(unittest.TestCase):
         self.assertTrue(kwargs['check'])
         self.assertEqual(result['profile'], str(capture))
 
+    def test_full_capture_reports_actual_tick_rate_and_preserves_the_estimate(self):
+        def perf(argv, **kwargs):
+            if argv[1:3] == ['query', 'meta']:
+                meta = {'timing': {'count': 1678}, 'seconds': 90.067}
+                return subprocess.CompletedProcess(argv, 0, stdout=json.dumps({'rows': [meta]}))
+            return subprocess.CompletedProcess(argv, 0)
+
+        for seconds, expected in [(90, 18.63), (900, 20.0)]:
+            result = {'tps': 20.0}
+            with tempfile.TemporaryDirectory() as folder:
+                finish_profile(FakeServer([SAVED_LINE]), Path(folder), result, run=perf, seconds=seconds)
+                attached = json.loads((Path(folder) / 'run-record.json').read_text())
+            self.assertEqual((result['tps'], attached['tps']), (expected, expected))
+            self.assertEqual(attached['profile_tps'], 18.63)
+            if seconds == 90:
+                self.assertEqual(result['tps_estimate'], 20.0)
+
+    def test_missing_profile_timing_keeps_the_estimated_rate_and_attachment(self):
+        def perf(argv, **kwargs):
+            return subprocess.CompletedProcess(argv, 0, stdout='{"rows": [{}]}')
+
+        result = {'tps': 16.4}
+        with tempfile.TemporaryDirectory() as folder:
+            finish_profile(FakeServer([SAVED_LINE]), Path(folder), result, run=perf, seconds=90)
+            attached = json.loads((Path(folder) / 'run-record.json').read_text())
+        self.assertIn('profile_timing_error', result)
+        self.assertEqual(attached['tps'], 16.4)
+
     def test_a_server_that_never_saves_leaves_the_run_standing_with_the_reason(self):
         calls = []
         result = {'server': 'horizon'}

@@ -1,5 +1,62 @@
 # Benchmarks
 
+## 1,000 bots on Windows 11
+
+All 1,000 bots joined on their first attempt and stayed online for 90 seconds.
+The updated server processed **3.85 ticks/s**, up from **1.50**. Every tick still
+exceeded the 50 ms budget for 20 TPS. A lobby that accepts 1,000 connections
+at this speed would lag heavily during play.
+
+| Build | Online | Ticks | Seconds | TPS | Mean ms | Slowest 1% mean ms | Max ms | Over 50 ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| `470fd1c4e2` | 990 | 135 | 90.043 | 1.50 | 666.5 | 860.4 | 868.4 | 135 |
+| `093ca0825e` | 1,000 | 347 | 90.060 | 3.85 | 258.8 | 401.3 | 425.3 | 347 |
+
+The [profile totals](launch/1000-bots.csv) give TPS as tick count divided by capture
+duration. Mean tick time uses the profiler's per-second readings. The slowest 1%
+column averages the longest ticks in that fraction of the capture. All 89 server
+samples and 90 bot reports agreed on the online count for each build. During
+[ramp-up](launch/1000-bots-ramp.csv) each query covered the previous 100 ticks,
+so adjacent samples can overlap and include lower bot counts.
+
+Multiplayer processing fell from 534.3 to 134.8 ms per tick. Guest updates
+took 40.5 ms and the locator bar took 30.3 ms inside that total. Mob simulation
+took another 46.6 ms. Median join time fell from 339 to 172 ms.
+
+**Movement still needs work.** Over the whole run, 65 exploration bots reported
+48,339 position corrections, up from 18,732 for 64 bots on the baseline. Walking
+and idle bots reported none. Both runs had zero duplicate chunk sends. These
+network counts do not test duplicated items.
+
+The two runs shown took place on 19 December 2026 on the same Ryzen 5 7600X with 32 GB RAM.
+The load generator shared the PC with the server. Each run started in a fresh
+creative world with seed 12345, view and simulation distances of 10 chunks, parallel
+ticking and parallel mob spawning. The 600 walkers, 200 explorers (4 blocks/s)
+and 200 idle bots used one spawn. Four bots attempted to join each second for
+250 seconds. The profiler started after another 20 seconds of warmup. The benchmark
+used the normal anticheat and left optional item tracking off. The baseline used
+the same 1,000 slots set manually in the test harness. During both ramps we also
+queried tick times about every 10 seconds.
+
+A separate run of the updated engine with `--bots 240` and the same settings
+held all 240 connections. It completed 1,678 ticks in 90.067 seconds (**18.63 TPS**).
+The profiler reported 50.2 ms on average, 84.1 ms at worst and 752 ticks over
+50 ms. The rolling tick queries estimated 20 TPS. The benchmark now uses the
+profiler's elapsed time and tick count for `tps` when the capture covers the
+whole measurement. It preserves the rolling estimate in `tps_estimate`.
+
+To repeat the stress test, follow the [PowerShell setup](#repeat-from-the-project-root-in-powershell)
+below, including the profiler build, then run this command. The direct engine
+benchmark sets its own player limit in the temporary loopback world.
+
+```powershell
+python tools/server_bench.py --servers horizon --engine-resources .local/horizon-client/26.3 --bots 1000 --behaviour mixed --explore-speed 4 --join-every 0.25 --warmup 20 --seconds 90 --seed 12345 --profile=--no-samples --out .local/profile-1000.json
+$capture = (Get-Content .local/profile-1000.json -Raw | ConvertFrom-Json).runs[0].profile
+& .\target\fast\horizon-perf.exe summary $capture
+& .\target\fast\horizon-perf.exe query ticks --from 0 --worst 1 $capture
+& .\target\fast\horizon-perf.exe query meta $capture
+```
+
 ## 50 bots on Windows 11
 
 [![Tick times for three updated runs with 50 bots](launch/siderite-benchmark.png)](launch/50-bots.csv)

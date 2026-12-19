@@ -2,6 +2,10 @@
 
 ## Unreleased
 
+- Completed logins now wait for space in the server's incoming queue during
+  busy ticks. Large groups share encoded locator bar updates and reuse worker
+  buffers. The [1,000-bot stress test](BENCHMARKS.md#1000-bots-on-windows-11)
+  records how many players stayed online and how long each server tick took.
 - Dedicated servers can enable [item tracking](docs/antidupe.md) in `server.toml`.
   Alert mode reports suspicious copies to operators. Eager chunk saves now stamp
   stacks before taking the snapshot and update the ledger after the write succeeds.
