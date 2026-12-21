@@ -17,7 +17,7 @@ fn file(dir: &Path, id: &str, body: &str) {
 
 fn with_rules(dir: &Path, test: impl FnOnce(&mut FakeHost)) {
     let entry = load_server_plugins(dir).unwrap().unwrap();
-    mod_api::testing::with_mods(vec![entry].into(), || test(&mut FakeHost::new()));
+    mod_api::testing::with_dispatch(vec![entry].into(), || test(&mut FakeHost::new()));
 }
 
 #[test]

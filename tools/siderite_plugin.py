@@ -10,7 +10,9 @@ import sys
 import tempfile
 import tomllib
 
-ROOT = Path(__file__).resolve().parents[1]
+import lab
+
+ROOT = lab.ROOT
 SDK = ROOT / "crates/siderite-plugin-sdk"
 EXE = ".exe" if os.name == "nt" else ""
 
@@ -152,7 +154,7 @@ api = "0.2"
 side = "server"
 capabilities = ["registries"]
 [native]
-game = "26.3"
+game = "{lab.VERSION}"
 horizon = "{revision}"
 mixins = "{mixins}"
 """, encoding="utf-8")

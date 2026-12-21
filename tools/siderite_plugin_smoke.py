@@ -10,8 +10,9 @@ import tempfile
 import threading
 import time
 
-ROOT = Path(__file__).resolve().parents[1]
-EXE = ".exe" if os.name == "nt" else ""
+import lab
+
+ROOT = lab.ROOT
 PROBE = """api = 1
 id = "probe"
 version = "1.0.0"
@@ -112,8 +113,9 @@ def run(args, game):
 
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("--engine", type=Path, default=ROOT / "target/debug" / ("horizon-client" + EXE))
-    parser.add_argument("--resources", type=Path, default=ROOT / ".local/horizon-client/26.3")
+    parser.add_argument("--engine", type=Path,
+                        default=lab.binary(lab.cargo_target() / "debug", "horizon-client"))
+    parser.add_argument("--resources", type=Path, default=lab.RESOURCES)
     parser.add_argument("--bots", type=Path)
     parser.add_argument("--native", nargs="*", default=[])
     with tempfile.TemporaryDirectory(prefix="siderite-plugin-", ignore_cleanup_errors=True) as scratch:

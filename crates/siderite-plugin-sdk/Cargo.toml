@@ -8,14 +8,16 @@ publish = false
 description = "Siderite server plugin authoring, validation and runtime hooks"
 
 [dependencies]
-mod-api = { package = "horizon-mod-api", path = "../horizon-mod-api" }
+# Use the host hook types directly. The full API can enable guest-only symbols
+# when Cargo unifies the workspace test features on Windows.
+mod-api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
 log = "0.4"
 serde = { version = "1", features = ["derive"] }
 toml = "1.1"
 
 [dev-dependencies]
 tempfile = "3"
-mod-api = { package = "horizon-mod-api", path = "../horizon-mod-api", features = ["testing"] }
+mod-api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab", features = ["testing"] }
 
 [[bin]]
 name = "siderite-plugin"
