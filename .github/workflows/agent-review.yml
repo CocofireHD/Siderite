@@ -37,13 +37,13 @@ jobs:
             exit 1
           fi
       # Always the base branch copy: a pull request must never control the gate that runs with a PAT.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.pr_number && 'main' || github.event.pull_request.base.ref }}
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
       - name: Fallback copy of the gate script from the pull request head (bootstrap only)
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: .agent-head
           ref: ${{ github.event.pull_request.head.sha || github.sha }}
@@ -91,7 +91,7 @@ jobs:
     steps:
       # Base branch only, no persisted credentials: the reviewer reads the diff and must
       # never push to the PR branch or execute PR-controlled code with secrets present.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: ${{ inputs.pr_number && 'main' || github.event.pull_request.base.ref }}
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
@@ -109,7 +109,7 @@ jobs:
 
       - name: Fallback prompt copy from the pull request head (bootstrap only)
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: .agent-head
           ref: ${{ github.event.pull_request.head.sha || github.sha }}

@@ -33,13 +33,13 @@ jobs:
             exit 1
           fi
       # Always the base branch's copy of the script, never issue/PR-controlled code.
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           token: ${{ secrets.AGENT_GITHUB_TOKEN }}
       - name: Fallback copy of the gate script from the event ref (bootstrap only)
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: .agent-head
           ref: ${{ github.sha }}
@@ -81,7 +81,7 @@ jobs:
       GH_TOKEN: ${{ secrets.AGENT_GITHUB_TOKEN }}
       OPENCODE_API_KEY: ${{ secrets.OPENCODE_API_KEY }}
     steps:
-      - uses: actions/checkout@v4
+      - uses: actions/checkout@v7
         with:
           ref: main
           fetch-depth: 0
@@ -135,7 +135,7 @@ jobs:
 
       - name: Fallback prompt copy from the event ref (bootstrap only)
         continue-on-error: true
-        uses: actions/checkout@v4
+        uses: actions/checkout@v7
         with:
           path: .agent-head
           ref: ${{ github.sha }}
