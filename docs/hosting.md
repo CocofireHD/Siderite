@@ -5,6 +5,16 @@ program, no Java, one settings file, a command line, and a web panel. Vanilla 26
 can join it. This page covers what works on `main` today and says plainly what doesn't yet. The design and the
 plan are in [server.md](server.md).
 
+## Siderite server plugins
+
+Browse the [plugin library](https://sideritemc.github.io/Plugins/) for TOML rules and native Rust plugins.
+The catalog targets the API 1 server build from [PR #30](https://github.com/SideriteMC/Siderite/pull/30).
+Check your build before installing. Read the source first. A TOML plugin can run commands as the console,
+and native code runs with the server account's privileges.
+
+[Submit a plugin](https://sideritemc.github.io/Plugins/#submit) through a pull request in
+[SideriteMC/Plugins](https://github.com/SideriteMC/Plugins/blob/main/CONTRIBUTING.md).
+
 ## Before you start
 
 - **Online mode checks accounts** (release v2026.10.17.07 and newer). With `online_mode = true`, the

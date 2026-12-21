@@ -28,7 +28,7 @@ All of them keep the same three facts, because a launch that hides them gets tor
 > a Dockerfile and a Pterodactyl egg.
 > Bring your own Minecraft copy (nothing of Mojang's is shipped), and it is not a Paper
 > replacement - Java plugins don't run.
-> Repo: https://github.com/CocofireHD/Siderite - read KNOWN-GAPS.md first.
+> Repo: https://github.com/SideriteMC/Siderite - read KNOWN-GAPS.md first.
 > Feedback and bug reports: GitHub issues (there are forms) or Discussions.
 
 ## Reddit r/admincraft
@@ -51,7 +51,7 @@ All of them keep the same three facts, because a launch that hides them gets tor
 > It's early - known gaps are in KNOWN-GAPS.md (some parity holes, no live config
 > reload, 26.2 client support is WIP). I'd rather publish the gaps than pretend.
 >
-> Repo: https://github.com/CocofireHD/Siderite
+> Repo: https://github.com/SideriteMC/Siderite
 > Happy to answer questions, and very happy about reproducible bug reports.
 
 ## Hacker News (Show HN)
@@ -73,7 +73,7 @@ All of them keep the same three facts, because a launch that hides them gets tor
 > mod API), some parity gaps are documented. I'm happy to talk about the architecture,
 > the performance work, or what's left.
 >
-> https://github.com/CocofireHD/Siderite
+> https://github.com/SideriteMC/Siderite
 
 ## Modrinth / CurseForge listing (server project)
 
@@ -81,7 +81,7 @@ All of them keep the same three facts, because a launch that hides them gets tor
 > with a web panel, RCON, query, backups and Pterodactyl/Docker packaging.
 > Requires your own Minecraft copy to prepare game data. Not a Paper/Bukkit server:
 > Java plugins are not supported; native mods only. Early-stage: check the known gaps.
-> Source: https://github.com/CocofireHD/Siderite (LGPL-3.0-or-later).
+> Source: https://github.com/SideriteMC/Siderite (LGPL-3.0-or-later).
 
 ## What not to say
 

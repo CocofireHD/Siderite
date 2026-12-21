@@ -25,7 +25,7 @@ horizon-bots --server 127.0.0.1:25565 --bots 0 --help   # (bots are a dev tool, 
 | 0:32-0:42 | Terminal | `horizon-server status` with a few players: TPS 20.0, MSPT, RAM. Zoom on the RAM line. |
 | 0:42-0:52 | Game | A quick build / redstone / mob shot, then `/backup` or the web panel (`horizon-server panel`) in a browser: TPS graph, players, console. |
 | 0:52-1:04 | Terminal | `horizon-server stop` - "saves first"; `horizon-server backups` lists the backup; `horizon-server restore --yes` restores it. |
-| 1:04-1:12 | Title card | "github.com/CocofireHD/Siderite" - "Build from source: install.sh" - "Own Minecraft copy required." |
+| 1:04-1:12 | Title card | "github.com/SideriteMC/Siderite" - "Build from source: install.sh" - "Own Minecraft copy required." |
 | 1:12-1:15 | Legal card | "Not affiliated with Mojang Studios, Microsoft or the Horizon Team. Not a Paper/Bukkit server." |
 
 ## Narration (about 170 words)

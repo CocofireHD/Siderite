@@ -4,7 +4,7 @@ What is done and what is left before announcing Siderite.
 
 ## Done
 
-- [x] Public repository: https://github.com/CocofireHD/Siderite
+- [x] Public repository: https://github.com/SideriteMC/Siderite
 - [x] `README.md`: what it is, requirements, setup, honest limits
 - [x] `NOTICE.md` (LGPL attribution), `SECURITY.md`, `CODE_OF_CONDUCT.md`
 - [x] `KNOWN-GAPS.md`, `CHANGELOG.md`
