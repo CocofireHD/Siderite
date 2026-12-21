@@ -41,6 +41,9 @@
 - **Mods:** Horizon's own mod system, with mods like zoom and a minimap, and shader packs. Browse the [catalogue](https://playhorizon.dev/mods) or [make a mod](https://playhorizon.dev/docs/make-a-mod).
 - **Beyond vanilla:** terrain up to 1,024 chunks away, HDR, controller support, graphics presets and dynamic lights.
 - **Dedicated server:** Server software for high performance, low memory usage, and near instant startup. See [the server benchmark](docs/performance/server-benchmarks.md).
+- **Customize the server.** Drop [TOML plugins](examples/plugins/) into `plugins/` for commands,
+  chat, rewards, timers and build rules. For custom logic, use the [Rust SDK](docs/plugins.md#rust-plugins).
+  Paper, Bukkit and Spigot JARs cannot run here.
 
 <h2 align="center">What you need</h2>
 

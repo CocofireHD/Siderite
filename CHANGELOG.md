@@ -1,5 +1,10 @@
 # Changelog
 
+## Unreleased
+
+- Dedicated servers can load [TOML plugins](docs/plugins.md), refresh their commands and rules
+  with `splugins reload`, and build custom engines using the Rust plugin SDK.
+
 ## 0.1.3 - 2026-12-12
 
 - Bugfix-only upstream sync (#13): 199 upstream bug, fix, parity and security

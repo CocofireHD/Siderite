@@ -141,12 +141,37 @@ pub fn main_with(
                 .into_iter()
                 .map(|entry| (entry.fields().id, entry))
                 .collect();
-            let mods: Vec<_> = order
+            let mut mods: Vec<_> = order
                 .order
                 .into_iter()
                 .filter(|&i| code_ids.contains(manifests[i].id.as_str()))
                 .map(|i| entries.remove(manifests[i].id.as_str()).unwrap())
                 .collect();
+            // These are server rules, not world content. Never record the bridge
+            // as a required world mod or advertise it in the client handshake.
+            if side == mod_api::Side::Server {
+                let path = launch.context.game_dir.join("plugins");
+                let bridge = siderite_plugin_sdk::load_server_plugins(&path)
+                    .and_then(|bridge| {
+                        if bridge.is_some()
+                            && manifests
+                                .iter()
+                                .any(|m| m.id == siderite_plugin_sdk::BRIDGE_ID)
+                        {
+                            return Err(format!(
+                                "reserved plugin bridge id: {}",
+                                siderite_plugin_sdk::BRIDGE_ID
+                            ));
+                        }
+                        Ok(bridge)
+                    })
+                    .unwrap_or_else(|error| {
+                        eprintln!("Siderite: plugin load refused: {error}");
+                        horizon_client::logging::flush();
+                        std::process::exit(1);
+                    });
+                mods.extend(bridge);
+            }
             let ids: Vec<_> = mods.iter().map(|entry| entry.fields().id).collect();
             mod_api::__private::install(mods.into());
             (ids, wasm)
