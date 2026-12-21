@@ -19,6 +19,7 @@
   <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
   <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
   <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
+  <a href="https://sideritemc.github.io/Plugins/"><b>Server plugins</b></a> ·
   <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
 </p>
 

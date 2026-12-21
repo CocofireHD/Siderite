@@ -9,7 +9,7 @@ The latest release, and `main`, are supported. Older releases get no fixes; upgr
 **Do not open a public issue.** Report it privately with GitHub's private vulnerability
 reporting:
 
-<https://github.com/CocofireHD/Siderite/security/advisories/new>
+<https://github.com/SideriteMC/Siderite/security/advisories/new>
 
 If that page is unavailable, contact the maintainer, **CocofireHD**, through GitHub
 (<https://github.com/CocofireHD>).
