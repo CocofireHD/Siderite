@@ -6,8 +6,8 @@ docs say plainly what they know (`docs/hosting.md`, `docs/api/server.md` "Not th
 
 ## Compatibility
 
-- **Not a Paper/Bukkit server.** Java plugins do not run; Horizon has its own native mod system
-  (Rust/WASM) and `docs/paper-ledger.md` maps Paper APIs to it, often as "Partial".
+- **Plugin compatibility.** Siderite supports [TOML rules and compiled Rust plugins](docs/plugins.md).
+  Java plugins do not run. [Paper API coverage](docs/paper-ledger.md) describes the inherited mod hooks.
 - **You must supply your own Minecraft 26.3 game data** (`horizon-prepare --prepare --server-jar`).
   Nothing of Mojang's is distributed, so this is not a drop-in server jar like Paper.
 

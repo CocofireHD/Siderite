@@ -1,0 +1,27 @@
+[package]
+name = "siderite-plugin-sdk"
+version = "0.1.0"
+license.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish = false
+description = "Siderite server plugin authoring, validation and runtime hooks"
+
+[dependencies]
+# Use the host hook types directly. The full API can enable guest-only symbols
+# when Cargo unifies the workspace test features on Windows.
+mod-api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab" }
+log = "0.4"
+serde = { version = "1", features = ["derive"] }
+toml = "1.1"
+
+[dev-dependencies]
+tempfile = "3"
+mod-api = { package = "horizon-mod-vocab", path = "../horizon-mod-vocab", features = ["testing"] }
+
+[[bin]]
+name = "siderite-plugin"
+path = "src/main.rs"
+
+[lints]
+workspace = true

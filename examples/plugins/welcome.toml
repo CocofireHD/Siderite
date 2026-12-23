@@ -1,0 +1,33 @@
+api = 1
+id = "welcome"
+version = "1.0.0"
+
+[[events]]
+on = "start"
+action.log = "The welcome plugin is ready."
+
+[[events]]
+on = "join"
+action.reply = "Welcome, {player}! Try /rules or /kit."
+
+[[events]]
+on = "timer"
+every_ticks = 12000
+action.broadcast = "Need help? Try /rules."
+
+[[commands]]
+name = "rules"
+aliases = ["guide"]
+action.reply = "Respect other players. Ask before building near their base."
+
+[[commands]]
+name = "kit"
+cooldown_ticks = 12000
+action.run = ["execute as {uuid} run give @s minecraft:bread 4"]
+action.reply = "Enjoy your bread, {player}!"
+
+[[commands]]
+name = "notice"
+permission = 2
+text = true
+action.broadcast = "[Notice] {text}"

@@ -1,0 +1,23 @@
+api = 1
+id = "spawn"
+version = "1.0.0"
+
+# The box is inclusive. Change its coordinates to match your spawn.
+[[regions]]
+dimension = "minecraft:overworld"
+min = [-16, -64, -16]
+max = [16, 319, 16]
+deny_break = true
+deny_place = true
+message = "Please build outside the spawn square."
+
+[[regions]]
+dimension = "minecraft:overworld"
+min = [-1000, -64, -1000]
+max = [1000, 0, 1000]
+blocks = ["minecraft:deepslate_diamond_ore"]
+break_xp = 10
+
+[[xp]]
+dimension = "minecraft:the_nether"
+percent = 150
