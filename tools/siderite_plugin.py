@@ -14,7 +14,6 @@ import lab
 
 ROOT = lab.ROOT
 SDK = ROOT / "crates/siderite-plugin-sdk"
-EXE = ".exe" if os.name == "nt" else ""
 
 
 def quote(value):
@@ -118,6 +117,35 @@ fn main() {{
 """, encoding="utf-8")
 
 
+def build_engine(build, target, profile):
+    manifest_path = (build / "Cargo.toml").resolve()
+    result = subprocess.run(
+        ["cargo", "build", "--manifest-path", str(manifest_path),
+         "--target-dir", str(target), "--profile", profile,
+         "--bin", "siderite-custom-engine", "--message-format=json-render-diagnostics"],
+        cwd=ROOT, check=True, stdout=subprocess.PIPE, encoding="utf-8")
+    # Cargo knows the actual path, including any configured target triple.
+    # A previous build at target/<profile> may contain a different plugin set.
+    executables = set()
+    for line in result.stdout.splitlines():
+        try:
+            artifact = json.loads(line)
+        except json.JSONDecodeError:
+            continue
+        if (isinstance(artifact, dict) and artifact.get("reason") == "compiler-artifact"
+                and artifact.get("executable")
+                and artifact["target"]["name"] == "siderite-custom-engine"
+                and "bin" in artifact["target"]["kind"]
+                and Path(artifact["manifest_path"]).resolve() == manifest_path):
+            executables.add(Path(artifact["executable"]))
+    if len(executables) != 1:
+        raise ValueError("Cargo must produce exactly one siderite-custom-engine executable; select one target")
+    binary = executables.pop()
+    if not binary.is_file():
+        raise ValueError(f"Cargo reported a missing executable: {binary}")
+    return binary
+
+
 def bundle(folders, output, profile):
     if output.exists():
         raise ValueError(f"{output}: choose a new output directory")
@@ -135,19 +163,17 @@ def bundle(folders, output, profile):
     with tempfile.TemporaryDirectory(dir=target, prefix="plugin-build-") as tmp:
         build = Path(tmp)
         project(build, plugins)
-        subprocess.run(["cargo", "build", "--manifest-path", str(build / "Cargo.toml"),
-                        "--target-dir", str(target), "--profile", profile, "--message-format=json-render-diagnostics"],
-                       cwd=ROOT, check=True, stdout=subprocess.DEVNULL)
-        binary = target / ("debug" if profile == "dev" else profile) / ("siderite-custom-engine" + EXE)
+        binary = build_engine(build, target, profile)
         output.mkdir(parents=True, exist_ok=False)
-        for name, (folder, version) in plugins.items():
-            dest = output / "horizon-native-mods" / name
-            (dest / "src").mkdir(parents=True)
-            # Package discovery needs a Rust package marker. Keep private source out of the bundle.
-            (dest / "src/lib.rs").write_text("// Linked into horizon-engine.\n", encoding="utf-8")
-            (dest / "Cargo.toml").write_text(
-                f'[package]\nname = "siderite_{name}"\nversion = "{version}"\n', encoding="utf-8")
-            (dest / "horizon-mod.toml").write_text(f"""id = "{name}"
+        try:
+            for name, (folder, version) in plugins.items():
+                dest = output / "horizon-native-mods" / name
+                (dest / "src").mkdir(parents=True)
+                # Package discovery needs a Rust package marker. Keep private source out of the bundle.
+                (dest / "src/lib.rs").write_text("// Linked into horizon-engine.\n", encoding="utf-8")
+                (dest / "Cargo.toml").write_text(
+                    f'[package]\nname = "siderite_{name}"\nversion = "{version}"\n', encoding="utf-8")
+                (dest / "horizon-mod.toml").write_text(f"""id = "{name}"
 name = "{name}"
 version = "{version}"
 api = "0.2"
@@ -158,7 +184,12 @@ game = "{lab.VERSION}"
 horizon = "{revision}"
 mixins = "{mixins}"
 """, encoding="utf-8")
-        shutil.copy2(binary, output / ("horizon-engine" + EXE))
+            shutil.copy2(binary, output / ("horizon-engine" + binary.suffix))
+        except BaseException:
+            # This invocation created the directory; do not leave a partial bundle
+            # that prevents the operator retrying with the same output path.
+            shutil.rmtree(output)
+            raise
     print(f"Built {', '.join(plugins)} in {output}. Keep horizon-native-mods beside the engine.")
 
 
