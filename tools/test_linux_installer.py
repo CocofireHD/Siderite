@@ -128,23 +128,29 @@ def test_vanilla(server, joined):
     launch = """
     base=$PWD
     export PATH="$base/.setup/jdk/bin:$PATH" LIBGL_ALWAYS_SOFTWARE=1 SDL_VIDEO_DRIVER=x11
+    export JAVA_TOOL_OPTIONS="-Drenderpearl.vulkan.allowcpudevice=true" SDL_VIDEO_FORCE_EGL=1
+    export GALLIUM_DRIVER=llvmpipe LP_NUM_THREADS=2
     export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1
     for key in HORIZON_HOME HORIZON_LAUNCHER_HOME XDG_DATA_HOME XDG_CONFIG_HOME XDG_RUNTIME_DIR; do
       export "$key=$(mktemp -d)"
     done
     cd "$(mktemp -d)"
-    exec xvfb-run -a -s '-screen 0 1280x800x24' python3 "$base/.setup/source/tools/vanilla_client.py" \\
-      --game-dir "$PWD" --assets "$base/.setup/minecraft/assets" --backend opengl --name Vanilla41 \\
-      --width 854 --height 480 --option renderDistance:3 --option enableVsync:false --join 127.0.0.1:25565
+    exec xvfb-run -a -s '-screen 0 1280x800x24 +extension GLX +render -noreset' python3 "$base/.setup/source/tools/vanilla_client.py" \\
+      --game-dir "$PWD" --assets "$base/.setup/minecraft/assets" --backend vulkan --name Vanilla41 \\
+      --width 640 --height 360 --option renderDistance:2 --option maxFps:20 --option enableVsync:false --join 127.0.0.1:25565
     """
     client = sp.Popen(['docker','exec','-u','siderite','-w',directory,'clean','bash','-ec',launch],
                       stdout=sp.PIPE, stderr=sp.STDOUT, text=True, errors='replace')
     reply = queue.Queue()
     ended = threading.Event()
+    graphics_failed = threading.Event()
     marker = 'SideriteClientCheck2641'
     def read_client():
         for line in client.stdout:
             print('Vanilla:',line.rstrip(),flush=True)
+            if 'Failed to create backend OpenGL' in line:
+                graphics_failed.set()
+                joined.set()
             if marker in line:
                 reply.put(True)
         reply.put(False)
@@ -152,7 +158,7 @@ def test_vanilla(server, joined):
         joined.set()
     threading.Thread(target=read_client,daemon=True).start()
     try:
-        assert joined.wait(220) and not ended.is_set(), 'Vanilla client did not join'
+        assert joined.wait(220) and not ended.is_set() and not graphics_failed.is_set(), 'Vanilla client did not join'
         assert not ended.wait(20), 'Vanilla exited before the play check'
         print('say ' + marker,file=server.stdin,flush=True)
         assert reply.get(timeout=60), 'No chat received in the 26.4.1 client'
