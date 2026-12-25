@@ -157,12 +157,23 @@ run_server() {
     if [[ ! -f server.toml ]]; then
         ./bin/horizon-server init --eula --yes --no-whitelist
     fi
-    echo "Starting Siderite in $dir (TCP 25565). Type stop to save and exit."
+    echo "Starting Siderite in $dir (TCP 25565)."
+    if [[ -t 0 ]]; then
+        echo "Type stop to save and exit."
+    else
+        echo "To save and stop, run $dir/bin/horizon-server stop --dir $dir as $(id -un)."
+    fi
     exec ./bin/horizon-server run
 }
 
 bootstrap() {
     set -euo pipefail
+    # Bash reads the installer from a pipe. Reattach the console if there is one.
+    if { : </dev/tty; } 2>/dev/null; then
+        exec </dev/tty
+    else
+        exec </dev/null
+    fi
     if [[ -n ${BASH_SOURCE[0]:-} && -f ${BASH_SOURCE[0]} ]]; then
         export SIDERITE_SOURCE
         SIDERITE_SOURCE=$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)
@@ -172,9 +183,9 @@ bootstrap() {
             useradd --system --create-home --home-dir /var/lib/siderite --shell /usr/sbin/nologin siderite
         fi
         if [[ ! -f /var/lib/siderite/SideriteServer-26.4.1/.siderite-26.4.1 ]]; then install_deps; fi
-        exec runuser -u siderite -- bash -c "$(declare -f prepare_java prepare_assets run_server); run_server root" </dev/tty
+        exec runuser -u siderite -- bash -c "$(declare -f prepare_java prepare_assets run_server); run_server root"
     fi
-    run_server user </dev/tty
+    run_server user
 }
 
 bootstrap
