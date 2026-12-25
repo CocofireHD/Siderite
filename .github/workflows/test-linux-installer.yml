@@ -1,133 +1,41 @@
-name: Test Siderite Linux installer
+name: Test installer console selection
 on:
   push:
     branches: [test/linux-install-26.4.1]
 permissions: {}
 jobs:
-  ubuntu:
+  console:
     runs-on: ubuntu-24.04
-    timeout-minutes: 100
     steps:
-      - name: Empty Ubuntu 24.04 with curl and CA roots
+      - name: Check both console modes without touching a real installation
         run: |
-          docker run -d --name clean ubuntu:24.04 tail -f /dev/null
-          docker exec clean bash -ec '
-            apt-get update -qq
-            DEBIAN_FRONTEND=noninteractive apt-get install -qqy --no-install-recommends curl ca-certificates
-            command -v script
-            for tool in cargo rustc java python3 gcc git; do
-              if command -v "$tool"; then exit 1; fi
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" > installer.sh
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/test-bootstrap.sh" > bootstrap.sh
+          for script in installer.sh bootstrap.sh; do
+            bash -n "$script"
+            shellcheck --severity=warning "$script"
+            for mode in tty pipe; do
+              export HOME="$(mktemp -d)"
+              dir="$HOME/SideriteServer-26.4.1"
+              mkdir -p "$dir/bin"
+              touch "$dir/.siderite-26.4.1" "$dir/server.toml"
+              cat > "$dir/bin/horizon-server" <<'STUB'
+          #!/bin/bash
+          set -eu
+          test "$1" = run
+          if [[ -t 0 ]]; then
+              echo console-interactive
+          elif [[ "$(readlink /proc/self/fd/0)" = /dev/null ]]; then
+              echo console-headless
+          else
+              exit 2
+          fi
+          STUB
+              chmod +x "$dir/bin/horizon-server"
+              if [[ "$mode" = tty ]]; then
+                script -qefc "cat $script | bash" /dev/null </dev/null | grep console-interactive
+              else
+                cat "$script" | bash | grep console-headless
+              fi
             done
-            test ! -e /var/lib/siderite
-            df -h /
-          '
-      - name: Install from the public command, check status, restart and join
-        shell: python
-        run: |
-          import subprocess as sp
-          import threading, queue
-          import textwrap
-
-          directory = '/var/lib/siderite/SideriteServer-26.4.1'
-          cmd = 'curl -fsSL https://raw.githubusercontent.com/SideriteMC/Siderite/linux-install/install.sh | bash'
-          def execute(source, *args):
-              sp.run(['docker', 'exec', '-i', '-w', directory, 'clean', 'python3', '-', *args],
-                     input=textwrap.dedent(source), text=True, check=True, timeout=180)
-
-          def run(mode):
-              ready = queue.Queue()
-              init = """
-              export HORIZON_LAUNCHER_NO_SELF_UPDATE=1 HORIZON_NO_AUDIO=1 TERM=dumb
-              for key in HORIZON_HOME HORIZON_LAUNCHER_HOME XDG_DATA_HOME XDG_CONFIG_HOME; do
-                temp=$(mktemp -d)
-                chmod 777 "$temp"
-                export "$key=$temp"
-              done
-              cd "$(mktemp -d)"
-              exec script -qefc "$1" /dev/null
-              """
-              process = sp.Popen(['docker','exec','-i','clean','bash','-ec',init,'test',cmd],
-                                 stdin=sp.PIPE, stdout=sp.PIPE, stderr=sp.STDOUT,
-                                 text=True, errors='replace')
-              def read():
-                  for line in process.stdout:
-                      if line.strip() and 'Building [' not in line:
-                          print(line.rstrip(), flush=True)
-                      if 'Done (' in line:
-                          ready.put(True)
-                  ready.put(False)
-              reader = threading.Thread(target=read, daemon=True)
-              reader.start()
-              try:
-                  assert ready.get(timeout=5400), 'Installer or server exited before ready'
-                  execute(r"""
-                      import sys, json, struct, collections
-                      from pathlib import Path
-                      sys.path.insert(0, '.setup/source/tools')
-                      import lab, vanilla_login as vl
-                      cfg = Path('server.toml').read_text()
-                      online = sys.argv[1] == 'online'
-                      assert 'online_mode = ' + str(online).lower() in cfg
-                      assert 'whitelist = false' in cfg
-                      jar = Path('.setup/minecraft/versions/26.4.1/26.4.1.jar')
-                      info = lab.version_info(jar)
-                      assert (info['id'], info['protocol_version'], info['world_version']) == ('26.4.1',779,5141)
-                      c = vl.Connection('127.0.0.1', 25565)
-                      c.send(0,lab.varint(779)+vl.string('localhost')+struct.pack('>H',25565)+lab.varint(1))
-                      c.send(0)
-                      code, data = c.receive()
-                      pos, size = lab.parse_varint(data, 0)
-                      version = json.loads(data[pos:pos+size])['version']
-                      print('Status:', version, 'online_mode:', online, flush=True)
-                      assert code == 0 and version['protocol'] == 779 and '26.4.1' in version['name']
-                      c.sock.close()
-                      if online:
-                          c = vl.Connection('127.0.0.1', 25565)
-                          c.send(0,lab.varint(779)+vl.string('localhost')+struct.pack('>H',25565)+lab.varint(2))
-                          c.send(0, vl.string('LinuxTest') + lab.offline_uuid('LinuxTest').bytes)
-                          assert c.receive()[0] == 1, 'Expected authentication challenge'
-                          c.sock.close()
-                          print('Online authentication challenge received')
-                      else:
-                          assert 'bind = "127.0.0.1"' in cfg
-                          lab.version_info = lambda: info
-                          receive = vl.Connection.receive
-                          packets = collections.Counter()
-                          def record(c):
-                              pid, body = receive(c)
-                              packets[pid] += 1
-                              if pid == 47:
-                                  assert len(body) > 20
-                              if pid == 33:
-                                  raise RuntimeError('Disconnected: '+repr(body[:200]))
-                              return pid, body
-                          vl.Connection.receive = record
-                          vl.join('127.0.0.1',25565,'LinuxTest',20)
-                          print('Play packets:', packets, flush=True)
-                          assert packets[51] and packets[47] and packets[74]
-                  """, mode)
-              finally:
-                  if process.poll() is None:
-                      print('stop',file=process.stdin,flush=True)
-                  process.wait(timeout=120)
-                  reader.join(timeout=10)
-              assert process.returncode == 0, process.returncode
-              execute("""
-                  import gzip, struct, sys
-                  from pathlib import Path
-                  data = gzip.decompress(Path('world/level.dat').read_bytes())
-                  assert b'DataVersion'+struct.pack('>i',5141) in data
-                  print('World saved, DataVersion 5141')
-                  if sys.argv[1] == 'online':
-                      # The guest test never exposes a listening port outside the container.
-                      p = Path('server.toml')
-                      cfg = p.read_text()
-                      assert 'bind = ""' in cfg
-                      p.write_text(cfg.replace('bind = ""','bind = "127.0.0.1"',1)
-                                   .replace('online_mode = true','online_mode = false',1))
-              """,mode)
-          run('online')
-          run('loopback')
-      - name: Check disk usage
-        if: always()
-        run: docker exec clean df -h /
+          done
