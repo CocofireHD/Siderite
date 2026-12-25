@@ -1,11 +1,23 @@
-# Siderite Linux quick start
+# Siderite for Minecraft Java 26.4.1
 
-Run in an interactive terminal on a recent Ubuntu, Debian or Fedora machine (x86_64 or ARM64) with curl, Bash and root or sudo access. You need to own Minecraft Java Edition. **Running this command accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA).**
+Use a recent Ubuntu, Debian or Fedora host (x86_64 or ARM64) with Bash, curl and
+root or sudo access. You need to own Minecraft Java Edition. **Running this
+command accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA).**
 
 ```bash
 curl -fsSL https://raw.githubusercontent.com/SideriteMC/Siderite/linux-install/install.sh | bash
 ```
 
-The installer downloads Siderite v0.1.3, builds its resource preparer and fetches Minecraft 26.3 files directly from Mojang. Allow several minutes on first start. The server runs in the foreground with account verification on and no whitelist. Wait for `Done`, then connect to `SERVER_IP:25565`. Type `stop` to save and exit. Repeat the command to restart.
+The installer builds the server and downloads the required Minecraft 26.4.1
+files directly from Mojang. The first build can take a while. When the console
+shows `Done`, connect with Java Edition **26.4.1** on `SERVER_IP:25565`.
+Account verification is on. There is no whitelist. The installer leaves
+your firewall unchanged.
 
-Files live in `~/SideriteServer` or `/var/lib/siderite/SideriteServer` when installed as root. The installer does not change firewall rules.
+Type `stop` to save and exit. Repeat the command to restart without rebuilding.
+Your server lives in `~/SideriteServer-26.4.1`, or in
+`/var/lib/siderite/SideriteServer-26.4.1` under the dedicated `siderite`
+account if you installed as root. Older installations stay separate. Back up
+an old world before opening a copy on 26.4.1. Do not copy old resources.
+
+[Server source and manual setup](https://github.com/SideriteMC/Siderite/tree/1a24897fcf17493b2fd21676a86d82125a142676)
