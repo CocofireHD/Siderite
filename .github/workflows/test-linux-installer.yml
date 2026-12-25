@@ -1,41 +1,51 @@
-name: Test installer console selection
+name: Test Siderite Linux installer
 on:
   push:
     branches: [test/linux-install-26.4.1]
 permissions: {}
 jobs:
-  console:
+  ubuntu:
     runs-on: ubuntu-24.04
+    timeout-minutes: 100
     steps:
-      - name: Check both console modes without touching a real installation
+      - name: Empty Ubuntu 24.04 with curl and CA roots
         run: |
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/install.sh" > installer.sh
-          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/test-bootstrap.sh" > bootstrap.sh
-          for script in installer.sh bootstrap.sh; do
-            bash -n "$script"
-            shellcheck --severity=warning "$script"
-            for mode in tty pipe; do
-              export HOME="$(mktemp -d)"
-              dir="$HOME/SideriteServer-26.4.1"
-              mkdir -p "$dir/bin"
-              touch "$dir/.siderite-26.4.1" "$dir/server.toml"
-              cat > "$dir/bin/horizon-server" <<'STUB'
-          #!/bin/bash
-          set -eu
-          test "$1" = run
-          if [[ -t 0 ]]; then
-              echo console-interactive
-          elif [[ "$(readlink /proc/self/fd/0)" = /dev/null ]]; then
-              echo console-headless
-          else
-              exit 2
-          fi
-          STUB
-              chmod +x "$dir/bin/horizon-server"
-              if [[ "$mode" = tty ]]; then
-                script -qefc "cat $script | bash" /dev/null </dev/null | grep console-interactive
-              else
-                cat "$script" | bash | grep console-headless
-              fi
+          docker run -d --name clean ubuntu:24.04 tail -f /dev/null
+          docker exec clean bash -ec '
+            apt-get update -qq
+            DEBIAN_FRONTEND=noninteractive apt-get install -qqy --no-install-recommends curl ca-certificates
+            command -v script
+            for tool in cargo rustc java python3 gcc git; do
+              if command -v "$tool"; then exit 1; fi
             done
-          done
+            test ! -e /var/lib/siderite
+            df -h /
+          '
+      - name: Install and verify the default online server without a TTY
+        run: |
+          curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/tools/test_linux_installer.py" > test-installer.py
+          python3 test-installer.py online
+      - name: Add a virtual display for the original client after the server passed
+        run: |
+          docker exec clean env DEBIAN_FRONTEND=noninteractive apt-get install -qqy --no-install-recommends \
+            procps xvfb xauth libgl1 libgl1-mesa-dri libglx-mesa0 libegl1 libxi6 libxrandr2 \
+            libxtst6 libxcursor1 libxinerama1 libxss1 libxkbcommon-x11-0 libxfixes3 libpulse0 \
+            libdbus-1-3 libasound2t64 libvulkan1 mesa-vulkan-drivers
+      - name: Repeat the command with a TTY and join on loopback with Minecraft 26.4.1
+        run: python3 test-installer.py loopback
+      - name: Keep only compiled Rust binaries for debugging a failed client test
+        id: binaries
+        if: failure()
+        run: |
+          if docker exec clean test -x /var/lib/siderite/SideriteServer-26.4.1/bin/horizon-engine; then
+            docker cp clean:/var/lib/siderite/SideriteServer-26.4.1/bin ./server-bin
+            echo ready=true >> "$GITHUB_OUTPUT"
+          fi
+      - uses: actions/cache/save@v4
+        if: failure() && steps.binaries.outputs.ready == 'true'
+        with:
+          path: server-bin
+          key: ubuntu-24.04-siderite-8e1f69a45234835e5b5873284236fc47cf083eb8
+      - name: Check disk usage
+        if: always()
+        run: docker exec clean df -h /
