@@ -37,6 +37,7 @@ jobs:
           sed '/^bootstrap$/d' /tmp/install.sh > /tmp/functions.sh
           source /tmp/functions.sh
           useradd --system --create-home --home-dir /var/lib/siderite --shell /usr/sbin/nologin siderite
+          chown siderite /tmp/server-bin
           install_deps
           runuser -u siderite -- bash -euo pipefail <<'RESTORE'
           source /tmp/functions.sh
