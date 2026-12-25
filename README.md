@@ -20,4 +20,4 @@ Your server lives in `~/SideriteServer-26.4.1`, or in
 account if you installed as root. Older installations stay separate. Back up
 an old world before opening a copy on 26.4.1. Do not copy old resources.
 
-[Server source and manual setup](https://github.com/SideriteMC/Siderite/tree/1a24897fcf17493b2fd21676a86d82125a142676)
+[Server source and manual setup](https://github.com/SideriteMC/Siderite/tree/8e1f69a45234835e5b5873284236fc47cf083eb8)
