@@ -7,10 +7,89 @@ use horizon_client::lan::prediction::{Replay, near, slack};
 use horizon_client::motion::{MotionWorld, PlayerMotion};
 use horizon_client::world::World;
 
+/// Last tick's tracked entities, shared by every replay in this level.
+/// The largest horizontal reach is 3 + 16 blocks (see slack), so a 32
+/// block cell and its eight neighbours cover the exact test, including
+/// both edges. Live players still use their current, mutable guest state.
+#[derive(Default)]
+pub(super) struct ReplayGrid {
+    cells: horizon_client::fast_hash::FxHashMap<(i32, i32), Vec<usize>>,
+    players: horizon_client::fast_hash::FxHashMap<(i32, i32), Vec<usize>>,
+    player_stamp: Option<(u64, u64)>,
+}
+
+impl ReplayGrid {
+    fn cell(at: [f64; 3]) -> (i32, i32) {
+        ((at[0].floor() as i32) >> 5, (at[2].floor() as i32) >> 5)
+    }
+    pub(super) fn new(entities: &[EntityState]) -> Self {
+        let mut grid = Self::default();
+        for (i, e) in entities.iter().enumerate() {
+            grid.cells
+                .entry(Self::cell(e.position))
+                .or_default()
+                .push(i);
+        }
+        grid
+    }
+    pub(super) fn with_players(mut self, guests: &[Guest], stamp: (u64, u64)) -> Self {
+        for (i, guest) in guests.iter().enumerate() {
+            self.players
+                .entry(Self::cell(guest.position))
+                .or_default()
+                .push(i);
+        }
+        self.player_stamp = Some(stamp);
+        self
+    }
+
+    fn live_near(
+        &self,
+        guests: &[Guest],
+        stamp: (u64, u64),
+        own: &Guest,
+        at: [f64; 3],
+        slack: f64,
+    ) -> bool {
+        // A teleport or a roster change during an earlier guest's turn
+        // invalidates this pass. Don't use stale candidates for a setback.
+        if self.player_stamp != Some(stamp) {
+            return player_near(own, guests, at, slack);
+        }
+        let (x, z) = Self::cell(at);
+        (x - 1..=x + 1).any(|cx| {
+            (z - 1..=z + 1).any(|cz| {
+                self.players.get(&(cx, cz)).is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|&i| can_push(own, &guests[i], at, slack))
+                })
+            })
+        })
+    }
+    fn near(&self, entities: &[EntityState], own: i32, at: [f64; 3], slack: f64) -> bool {
+        let (x, z) = Self::cell(at);
+        (x - 1..=x + 1).any(|cx| {
+            (z - 1..=z + 1).any(|cz| {
+                self.cells.get(&(cx, cz)).is_some_and(|indices| {
+                    indices
+                        .iter()
+                        .any(|&i| can_affect(&entities[i], own, at, slack))
+                })
+            })
+        })
+    }
+}
+
 impl Game<'_> {
+    #[cfg(test)]
+    pub(super) fn guest_replay(&mut self, conn: u32) {
+        self.guest_replay_indexed(conn, None);
+    }
+
     /// Guest `conn`'s client ticks since the server's last tick, played again, before the server
     /// moves the guest's own body.
-    pub(super) fn guest_replay(&mut self, conn: u32) {
+    pub(super) fn guest_replay_indexed(&mut self, conn: u32, grid: Option<&ReplayGrid>) {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -135,7 +214,15 @@ impl Game<'_> {
         // doesn't move (the server stopped waiting for it after 60 ticks): the replay falls or drifts
         // where it stands. Its first move counts as any other.
         let loading = g.loading && !over.moved;
-        if loading || excused(g, &self.world, host.states.as_slice(), &host.hub.guests) {
+        if loading
+            || excused_indexed(
+                g,
+                &self.world,
+                host.states.as_slice(),
+                &host.hub.guests,
+                grid.map(|grid| (grid, host.hub.guests.horizontal_stamp())),
+            )
+        {
             let _ = host.hub.update_guest(conn, |g| {
                 if let Some(replay) = g.replay.as_deref_mut() {
                     replay.excuse();
@@ -159,7 +246,13 @@ impl Game<'_> {
 /// supports the player (a vanilla client glides on after it until the server's flag reaches it,
 /// while the replay ends the glide a tick after it). A glide in the air counts as any move, a new
 /// one in that window too.
-fn excused(g: &Guest, world: &World, entities: &[EntityState], guests: &[Guest]) -> bool {
+fn excused_indexed(
+    g: &Guest,
+    world: &World,
+    entities: &[EntityState],
+    guests: &[Guest],
+    grid: Option<(&ReplayGrid, (u64, u64))>,
+) -> bool {
     if (g.fall_flying && g.glide_support) || (!g.fall_flying && g.glide_landing > 0) {
         return true;
     }
@@ -183,9 +276,19 @@ fn excused(g: &Guest, world: &World, entities: &[EntityState], guests: &[Guest])
         .motion
         .as_deref()
         .is_some_and(|m: &PlayerMotion| m.auto_spin_attack_ticks > 0);
-    let entity = entity_near(entities, g.entity_id, at, slack);
-    let player = player_near(g, guests, at, slack);
-    unsent || pistons || unloaded || riptide || entity || player
+    unsent
+        || pistons
+        || unloaded
+        || riptide
+        || match grid {
+            Some((grid, stamp)) => {
+                grid.near(entities, g.entity_id, at, slack)
+                    || grid.live_near(guests, stamp, g, at, slack)
+            }
+            None => {
+                entity_near(entities, g.entity_id, at, slack) || player_near(g, guests, at, slack)
+            }
+        }
 }
 
 /// Whether another player in guest `g`'s level is close to `at`. A spectator moves no one: it pushes
@@ -194,13 +297,15 @@ fn excused(g: &Guest, world: &World, entities: &[EntityState], guests: &[Guest])
 /// (ServerPlayer.broadcastToPlayer). A client that still had the player when it turned spectator
 /// lost an entity near it, which the replay excuses on its own (`Record::entity_gone`).
 fn player_near(g: &Guest, guests: &[Guest], at: [f64; 3], slack: f64) -> bool {
-    guests.iter().any(|o| {
-        o.conn != g.conn
-            && o.placed
-            && !o.spectator()
-            && o.dimension == g.dimension
-            && close(at, slack, o.position)
-    })
+    guests.iter().any(|o| can_push(g, o, at, slack))
+}
+
+fn can_push(g: &Guest, o: &Guest, at: [f64; 3], slack: f64) -> bool {
+    close(at, slack, o.position)
+        && o.conn != g.conn
+        && o.placed
+        && !o.spectator()
+        && o.dimension == g.dimension
 }
 
 /// Whether `p` is in the box around `at` that a player's moves are excused for.
@@ -217,29 +322,35 @@ fn close(at: [f64; 3], slack: f64, p: [f64; 3]) -> bool {
 /// `isPushable` and `canBeCollidedWith` (both false) and move no one on the client: paintings, item
 /// frames, markers, displays, interactions and leash knots. The list holds the player itself.
 fn entity_near(entities: &[EntityState], own: i32, at: [f64; 3], slack: f64) -> bool {
-    entities.iter().any(|e| {
-        close(at, slack, e.position)
-            && e.id != own
-            && !matches!(
-                e.kind.as_str(),
-                "minecraft:item"
-                    | "minecraft:experience_orb"
-                    | "minecraft:painting"
-                    | "minecraft:item_frame"
-                    | "minecraft:glow_item_frame"
-                    | "minecraft:marker"
-                    | "minecraft:block_display"
-                    | "minecraft:item_display"
-                    | "minecraft:text_display"
-                    | "minecraft:interaction"
-                    | "minecraft:leash_knot"
-            )
-    })
+    entities.iter().any(|e| can_affect(e, own, at, slack))
+}
+
+fn can_affect(e: &EntityState, own: i32, at: [f64; 3], slack: f64) -> bool {
+    close(at, slack, e.position)
+        && e.id != own
+        && !matches!(
+            e.kind.as_str(),
+            "minecraft:item"
+                | "minecraft:experience_orb"
+                | "minecraft:painting"
+                | "minecraft:item_frame"
+                | "minecraft:glow_item_frame"
+                | "minecraft:marker"
+                | "minecraft:block_display"
+                | "minecraft:item_display"
+                | "minecraft:text_display"
+                | "minecraft:interaction"
+                | "minecraft:leash_knot"
+        )
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn excused(g: &Guest, world: &World, entities: &[EntityState], guests: &[Guest]) -> bool {
+        excused_indexed(g, world, entities, guests, None)
+    }
 
     /// The scan `excused` ran over the entities before `entity_near`, verbatim.
     fn old_entity(entities: &[EntityState], own: i32, at: [f64; 3], slack: f64) -> bool {
@@ -394,6 +505,25 @@ mod tests {
     }
 
     #[test]
+    fn replay_follows_live_players_across_cell_boundaries_and_mid_tick_teleports() {
+        use horizon_client::lan::guest::SPECTATOR;
+        let at = [-0.5, 64.0, 31.5];
+        let mut guests = vec![
+            guest(1, at),
+            guest(2, [0.0, 64.0, 32.0]),
+            guest(3, [150.0, 64.0, 150.0]),
+        ];
+        let grid = ReplayGrid::new(&[]).with_players(&guests, (1, 0));
+        assert!(grid.live_near(&guests, (1, 0), &guests[0], at, 0.0));
+        guests[1].change_game_mode(SPECTATOR);
+        assert!(!grid.live_near(&guests, (1, 0), &guests[0], at, 0.0));
+        guests[2].position = at;
+        assert!(grid.live_near(&guests, (1, 1), &guests[0], at, 0.0));
+        guests.truncate(1);
+        assert!(!grid.live_near(&guests, (2, 1), &guests[0], at, 0.0));
+    }
+
+    #[test]
     fn entity_near_matches_the_scan_it_replaced() {
         const SLACKS: [f64; 6] = [0.0, 0.25, 0.5, 1.5, 3.0, 16.0];
         let mut rng = Rng(0x9E37_79B9_7F4A_7C15);
@@ -403,9 +533,11 @@ mod tests {
             let at = [rng.step(160), rng.step(160), rng.step(160)];
             let n = rng.below(40) as usize;
             let entities: Vec<EntityState> = (0..n).map(|_| entity(&mut rng, at, slack)).collect();
+            let grid = ReplayGrid::new(&entities);
             for own in 0..6 {
                 let new = entity_near(&entities, own, at, slack);
                 let old = old_entity(&entities, own, at, slack);
+                assert_eq!(grid.near(&entities, own, at, slack), old);
                 assert_eq!(new, old, "seed {seed}, own {own}, at {at:?}, slack {slack}");
                 if new {
                     yes += 1;

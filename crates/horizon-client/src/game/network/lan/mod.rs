@@ -29,6 +29,7 @@ use horizon_client::{
         EffectInstance, ModifiedEffectParticles, ShownEffect, effect_particle,
         visible_effect_particles,
     },
+    items::ItemStack,
     lan::{
         self, Lan, NetConfig,
         chunks::ChunkEncoder,
@@ -200,6 +201,31 @@ pub(super) fn baby_index(species: Species) -> Option<u8> {
     }
 }
 
+/// The id of `name` in `registry`: a name already carrying a namespace is
+/// asked for as it stands (`pack_variants::qualified`'s rule, for a pack's
+/// or mod's `mypack:ghost`); a bare name gets its `minecraft:` prefix built
+/// on the stack: the names asked for here are short statics (variant names of
+/// the common farm animals, asked once per mob per tick), and a name too
+/// long for the buffer falls back to the allocation it replaces.
+fn sync_named_id(sync: &SyncData, registry: &str, name: &str) -> Option<i32> {
+    if name.contains(':') {
+        return sync.id(registry, name);
+    }
+    const PREFIX: &[u8] = b"minecraft:";
+    let mut buf = [0u8; 64];
+    match buf.get_mut(..PREFIX.len() + name.len()) {
+        Some(slot) => {
+            slot[..PREFIX.len()].copy_from_slice(PREFIX);
+            slot[PREFIX.len()..].copy_from_slice(name.as_bytes());
+            match std::str::from_utf8(slot) {
+                Ok(full) => sync.id(registry, full),
+                Err(_) => sync.id(registry, &format!("minecraft:{name}")),
+            }
+        }
+        None => sync.id(registry, &format!("minecraft:{name}")),
+    }
+}
+
 /// The variant and look entries of `mob_meta`'s mobs (registry holders, the
 /// fish's, the bee's, the copper golem's weathering...), in a match of their
 /// own: `mob_meta`'s arms hold these mobs' other entries.
@@ -210,7 +236,7 @@ fn mob_variant_meta(
     defaults: &mut Vec<(u8, i32, Value)>,
 ) {
     let (kind, e) = (m.kind.id.as_str(), &m.extra);
-    let id = |registry: &str, name: &str| sync.id(registry, &format!("minecraft:{name}"));
+    let id = |registry: &str, name: &str| sync_named_id(sync, registry, name);
     match kind {
         // Axolotl.DATA_VARIANT (after AgeableMob's two).
         "minecraft:axolotl" => {
@@ -242,8 +268,10 @@ fn mob_variant_meta(
             // stays out of the pairing data, as other default values do.
             let name = horizon_client::mobs::finalize::variant_name(m.species(), e.variant);
             let name = name.trim_start_matches("minecraft:");
-            if let Some(v) = id(registry, name)
-                && name != "temperate"
+            // The default variant's lookup is the defaults one below: asking
+            // twice (the common case) only to discard the first answer.
+            if name != "temperate"
+                && let Some(v) = id(registry, name)
             {
                 meta.push((index, serializer, Value::Id(v)));
             }
@@ -468,7 +496,7 @@ pub(super) fn mob_meta_sync(
         }
     }
     let e = &m.extra;
-    let id = |registry: &str, name: &str| sync.id(registry, &format!("minecraft:{name}"));
+    let id = |registry: &str, name: &str| sync_named_id(sync, registry, name);
     // Pig.DATA_BOOST_TIME and Strider.DATA_BOOST_TIME (18, the first entry
     // after AgeableMob's two). The total `boost()` stored in `counter2`.
     // The default 0 is not registered: vanilla never writes it back, and the
@@ -1101,9 +1129,17 @@ fn mob_equipment(
     hub: &mut Hub,
     out: &mut Vec<(u8, Option<horizon_protocol::item::Stack>)>,
 ) {
-    for (slot, stack) in m.equipment_stacks().into_iter().enumerate() {
-        if stack.is_some() {
-            out.push((slot as u8, hub.stack(&stack)));
+    // `equipment_stacks` per slot, without cloning every slot (and cloning
+    // a plain stack only to discard `stored_stack`'s answer) for mobs that
+    // wear nothing: the stored overlay where it has one, else the kept stack.
+    for slot in 0..8u8 {
+        match horizon_client::mobs::finalize::stored_stack(m, usize::from(slot)) {
+            Some(stack) => out.push((slot, hub.stack(&Some(stack)))),
+            None => {
+                if let Some(stack) = m.extra.slot_stack(usize::from(slot)) {
+                    out.push((slot, hub.stack(&Some(stack.clone()))));
+                }
+            }
         }
     }
 }
@@ -1411,6 +1447,7 @@ impl Game<'_> {
         let Some(mut host) = self.lan.take() else {
             return;
         };
+        host.hub.drain_provenance_alerts();
         host.hub.disconnect_all();
         // Give the network threads a moment to flush the disconnect packets.
         std::thread::sleep(std::time::Duration::from_millis(100));
@@ -1570,6 +1607,16 @@ impl Game<'_> {
         // A proxy released this record to another server, which now owns saving it.
         if guest.placed && !guest.released {
             let _ = self.finish_player_autosaves(true);
+            use horizon_core::provenance::{Pass, Place};
+            let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+            let census = self.lan.as_mut().and_then(|host| {
+                let tick = host.hub.ticks;
+                let provenance = host.hub.provenance_host_mut()?;
+                let mut view = provenance.census_view(&max_stack);
+                view.player(guest, true, false);
+                view.saved_vehicle(guest);
+                Some((tick, view.finish()))
+            });
             let saved = if self
                 .lan
                 .as_ref()
@@ -1578,9 +1625,20 @@ impl Game<'_> {
             {
                 playerdata::save_owner(guest, &mut self.level, &self.world_root)
             } else {
-                self.player_autosaves.save_after(guest, &self.world_root).1
+                self.player_autosaves
+                    .save_after_disk(guest, &self.world_root, census.is_some())
+                    .1
             };
             if let Some(host) = self.lan.as_mut() {
+                if let Some((tick, held)) = census
+                    && let Some(provenance) = host.hub.provenance_host_mut()
+                {
+                    let place = Place::Player(guest.uuid);
+                    if saved {
+                        provenance.census(tick, Pass::Save, place, &held);
+                    }
+                    provenance.census(tick, Pass::Unload, place, &held);
+                }
                 host.hub.record_player_logout_save(guest.uuid, saved);
             }
             if let Some(players) = self.stop_players.as_mut() {
@@ -1641,7 +1699,14 @@ impl Game<'_> {
             return None;
         }
         let found = if self.dim == theirs {
-            self.parent_vehicle_tag(vehicle, others)
+            let active = remove
+                && self
+                    .lan
+                    .as_ref()
+                    .is_some_and(|host| host.hub.provenance_on());
+            horizon_client::lan::provenance::maybe_disk_codec(active, || {
+                self.parent_vehicle_tag(vehicle, others)
+            })
         } else {
             None
         };
@@ -1711,9 +1776,11 @@ impl Game<'_> {
             let Some(host) = self.lan.as_ref() else {
                 return;
             };
-            let raw = host.hub.guests[i].saved.clone();
-            let entity = host.hub.guests[i].entity_id as u32;
-            let Some(id) = self.restore_saved_vehicle(uuid, raw.as_ref()) else {
+            let guest = &host.hub.guests[i];
+            let raw = guest.saved.clone();
+            let entity = guest.entity_id as u32;
+            let Some(id) = self.restore_saved_vehicle_from(uuid, raw.as_ref(), Some(guest.uuid))
+            else {
                 continue;
             };
             let order = self.boarding_order(id, entity, true);
@@ -1744,6 +1811,7 @@ impl Game<'_> {
     /// `PlayerList.saveAll`: statistics belong to each connected player's
     /// live record, independently of the dirty entries sent to their client.
     pub(super) fn save_connected_guest_statistics(&self, host: &LanHost) {
+        let mut records = Vec::new();
         for guest in &host.hub.guests {
             if !guest.placed || guest.released {
                 continue;
@@ -1752,10 +1820,11 @@ impl Game<'_> {
                 continue;
             };
             if let Some(play) = host.play.get(&guest.conn) {
-                play.stats
-                    .write(&super::stats::player_json(&self.world_root, "stats", uuid));
+                let path = super::stats::player_json(&self.world_root, "stats", uuid);
+                records.push((path, &play.stats));
             }
         }
+        advancement_records::write_records(&records, |path, stats| stats.write(path));
     }
 
     /// The advancements and statistics files of a held arrival, before it is placed
@@ -1780,7 +1849,7 @@ impl Game<'_> {
             "advancements",
             &guest
                 .advancements
-                .to_json(&self.adv.tree, horizon_world::DATA_VERSION),
+                .to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION),
         )?;
         if let Some(play) = host.play.get(&guest.conn) {
             write("stats", &play.stats.to_json())?;
@@ -2834,6 +2903,13 @@ impl Game<'_> {
         // What the tick sends a guest goes to its connection at the end.
         let holding = lan::Holding::start();
         self.register_native_commands();
+        if !self.is_dedicated_server()
+            && let Some(host) = self.lan.as_mut()
+        {
+            host.hub.drain_provenance_alerts();
+            host.hub
+                .drain_provenance_reports(|line| log::info!("{line}"));
+        }
         // The host's own commands' (and command blocks') players moving
         // to another level, and their broadcastToAdmins lines.
         if !self.level_teleports.is_empty() {
@@ -2882,7 +2958,7 @@ impl Game<'_> {
             let has_guests = !host.hub.guests.is_empty();
             let mut states = std::mem::take(&mut host.states);
             if has_guests {
-                self.lan_assign_ids();
+                horizon_client::spans::time("lan_assign_ids", || self.lan_assign_ids());
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
@@ -3116,19 +3192,21 @@ impl Game<'_> {
         self.lan_stuck(paused);
         self.tick_server_travel();
         self.lan_swings();
-        self.lan_update_streaming();
+        horizon_client::spans::time("lan_streaming", || self.lan_update_streaming());
         self.lan_guest_poses();
-        self.lan_update_waypoints();
-        self.lan_sync_scoreboard();
+        horizon_client::spans::time("lan_waypoints", || self.lan_update_waypoints());
+        horizon_client::spans::time("lan_scoreboard", || self.lan_sync_scoreboard());
         self.lan_sync_border();
         if let Some(host) = self.lan.as_mut() {
             host.hub.anticheat_ping();
         }
         drop(holding);
         self.flush_attachment_sync();
-        self.flush_far_terrain();
+        horizon_client::spans::time("lan_far_terrain", || self.flush_far_terrain());
         if let Some(host) = self.lan.as_ref() {
-            lan::flush_all(host.hub.guests.iter().map(|g| &g.sender));
+            horizon_client::spans::time("lan_flush_all", || {
+                lan::flush_all(host.hub.guests.iter().map(|g| &g.sender))
+            });
         }
         self.flush_native_sounds();
         // `tick_server` resets the pass after all dimensions; outside a pass
@@ -3146,6 +3224,7 @@ impl Game<'_> {
     ) {
         // The player's stacks are built against this world's item prototypes.
         let prototypes = self.items().component_defaults.clone();
+        let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
         let Some(host) = self.lan.as_mut() else {
             return;
         };
@@ -3155,13 +3234,23 @@ impl Game<'_> {
         let in_place = host.hub.config.dimension.clone();
         let levels = host.hub.config.levels;
         let owner = host.owner.as_mut();
-        let Some((known, uuid, name)) = host.hub.update_guest(conn, |g| {
+        let tick = host.hub.ticks;
+        let (guests, provenance) = host.hub.provenance_parts();
+        let Some((known, uuid, name)) = guests.update_connection(conn, |g| {
             // PlayerList.loadPlayerData: the owner gets the world's player file,
             // everyone else their own.
             let known = match owner.filter(|o| o.uuid == g.uuid) {
                 Some(o) => playerdata::load_owner(g, &root, o.saved.take().as_deref(), &prototypes),
-                None => playerdata::load(g, &root, &prototypes),
+                None => playerdata::load_disk(g, &root, &prototypes, provenance.is_some()),
             };
+            if let Some(provenance) = provenance {
+                use horizon_core::provenance::{Pass, Place};
+                let mut view = provenance.census_view(&max_stack);
+                view.player(g, true, false);
+                view.saved_vehicle(g);
+                let held = view.finish();
+                provenance.census(tick, Pass::Load, Place::Player(g.uuid), &held);
+            }
             // `PlayerList.placeNewPlayer`: a saved level the world no longer has is the Overworld.
             if !levels.has(&g.dimension) {
                 g.dimension = "minecraft:overworld".to_owned();
@@ -3307,7 +3396,16 @@ impl Game<'_> {
             .lan
             .as_ref()
             .and_then(|host| host.hub.guest(conn))
-            .map(|g| (g.uuid, g.name.clone(), super::Dim::from_id(&g.dimension), g.position, g.yaw, g.pitch))
+            .map(|g| {
+                (
+                    g.uuid,
+                    g.name.clone(),
+                    super::Dim::from_id(&g.dimension),
+                    g.position,
+                    g.yaw,
+                    g.pitch,
+                )
+            })
         else {
             return;
         };
@@ -3429,6 +3527,30 @@ impl Game<'_> {
         stack: &horizon_client::items::ItemStack,
     ) {
         use horizon_core::equipment_slot::EquipmentSlot;
+        if stack.stack_id.is_tracked() && self.provenance_player_destruction_on() {
+            let saved_slot = match slot {
+                EquipmentSlot::MainHand => Some(self.selected as u16),
+                EquipmentSlot::OffHand => Some(150),
+                EquipmentSlot::Head => Some(103),
+                EquipmentSlot::Chest => Some(102),
+                EquipmentSlot::Legs => Some(101),
+                EquipmentSlot::Feet => Some(100),
+                EquipmentSlot::Body => {
+                    horizon_client::save::saved_slot(horizon_items::equipment::BODY).map(u16::from)
+                }
+                EquipmentSlot::Saddle => {
+                    horizon_client::save::saved_slot(horizon_items::equipment::SADDLE)
+                        .map(u16::from)
+                }
+            };
+            if let Some(slot) = saved_slot {
+                self.provenance_record_gone(
+                    slot,
+                    stack.clone(),
+                    horizon_core::provenance::Destroy::Broke,
+                );
+            }
+        }
         self.award_stat("broken", &stack.item, 1);
         let event = match slot {
             EquipmentSlot::MainHand => 47,
@@ -4635,8 +4757,8 @@ mod tests {
         let owner = [1, 2, 3, 4];
         let expected = Value::OptUuid(Some(0x00000001000000020000000300000004));
         for kind in ["minecraft:parrot", "minecraft:cat", "minecraft:wolf"] {
-            let mut mob = mob_of(kind)
-                .unwrap_or_else(|| panic!("prepared mob data missing for {kind}"));
+            let mut mob =
+                mob_of(kind).unwrap_or_else(|| panic!("prepared mob data missing for {kind}"));
             mob.extra.tame = true;
             mob.extra.owner = Some(owner);
             let metadata = |mob: &Mob| {
@@ -6057,6 +6179,98 @@ pub(super) mod mob_swing_sync_tests {
     }
 }
 #[cfg(test)]
+mod provenance_vehicle_tests {
+    use super::*;
+    use horizon_core::provenance::{Census, Held, Loaded, Location, Origin, Pass, Place, StackId};
+
+    #[test]
+    #[ignore = "daily"]
+    fn provenance_login_restores_watched_vehicle_into_a_sealed_empty_chunk() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.world_root = game.save.root.clone();
+            game.options.dedicated = Some(Vec::new());
+            game.native_level_opened(super::super::Dim::Overworld);
+            game.world.chunks.insert(
+                (0, 0),
+                std::sync::Arc::new(horizon_client::chunk::Chunk::empty(0, 0)),
+            );
+            game.block_ticks
+                .add_empty_chunk(horizon_core::position::BlockPos::new(0, 0, 0).chunk())
+                .unwrap();
+            let Loaded::Active(sink) = horizon_antidupe::load_from_server_toml(
+                "[antidupe]\nenabled=true\ntrack='valuables'\nlog=''",
+                &game.world_root,
+            ) else {
+                panic!("expected ledger")
+            };
+            let wrapper = horizon_core::nbt::parse_snbt(r#"{RootVehicle:{Attach:[I;0,0,0,51],Entity:{id:"minecraft:oak_chest_boat",UUID:[I;0,0,0,51],Pos:[3.5d,64.0d,5.5d],Items:[{Slot:0b,id:"minecraft:diamond",count:6}]}}}"#).unwrap().0;
+            let host = game.lan.as_mut().unwrap();
+            host.hub.set_provenance(Some(sink.clone()));
+            host.hub
+                .update_guest(12, |guest| {
+                    guest.saved = Some(wrapper);
+                    guest.saved_vehicle = Some([0, 0, 0, 51]);
+                    playerdata::save_now_disk(guest, &game.world_root, true).unwrap();
+                    guest.saved = None;
+                    guest.saved_vehicle = None;
+                    guest.placed = false;
+                })
+                .unwrap();
+            let dim = horizon_client::lan::provenance::dimension_id(game.dim.id());
+            let chunk = Place::EntityChunk { dim, cx: 0, cz: 0 };
+            let cargo = [Held {
+                at: Location::Entity { uuid: 51, slot: 0 },
+                id: StackId::NONE,
+                item: "minecraft:diamond".into(),
+                count: 6,
+                max: 64,
+                origin: Origin::Kept,
+            }];
+            for pass in [Pass::Save, Pass::Unload] {
+                sink.census(&Census {
+                    tick: 0,
+                    pass,
+                    place: chunk,
+                    held: &[],
+                });
+                sink.census(&Census {
+                    tick: 0,
+                    pass,
+                    place: Place::Player(12),
+                    held: &cargo,
+                });
+            }
+            game.lan_guest_joined(12, &[], [3.0, 64.0, 5.0]);
+            assert!(game.boats.is_empty() && game.world.loaded_entities.is_empty());
+            let guest = game
+                .lan
+                .as_mut()
+                .unwrap()
+                .hub
+                .update_guest(12, |guest| {
+                    assert_eq!(guest.saved_vehicle, Some([0, 0, 0, 51]));
+                    guest.sent_chunks.insert((0, 0));
+                    guest.placed
+                })
+                .unwrap();
+            assert!(guest);
+            game.restore_guest_vehicles();
+            let guest = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
+            assert!(guest.saved_vehicle.is_none() && guest.vehicle.is_some());
+            let census = game
+                .collect_entity_provenance(&std::collections::HashSet::from([(0, 0)]))
+                .unwrap();
+            assert!(census.iter().flat_map(|(_, held)| held).any(|stack| {
+                stack.at.same_slot(cargo[0].at) && stack.item == cargo[0].item && stack.count == 6
+            }));
+            let mut alerts = Vec::new();
+            sink.alerts(&mut alerts);
+            assert!(alerts.is_empty(), "{alerts:?}");
+        });
+    }
+}
+
+#[cfg(test)]
 mod owner_attachment_save_tests {
     use super::*;
     use horizon_core::nbt::Tag;
@@ -6763,7 +6977,11 @@ mod spawn_location_hook_tests {
                 assert_eq!(g.yaw, 90.0);
                 assert_eq!(g.dimension, "minecraft:overworld");
                 let other = game.lan.as_ref().unwrap().hub.guest(12).unwrap();
-                assert_eq!(other.position, [3.0, 64.0, 5.0], "another guest is not moved");
+                assert_eq!(
+                    other.position,
+                    [3.0, 64.0, 5.0],
+                    "another guest is not moved"
+                );
             });
         });
     }

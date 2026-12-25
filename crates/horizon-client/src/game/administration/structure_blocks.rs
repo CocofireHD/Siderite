@@ -246,7 +246,7 @@ impl Game<'_> {
             size,
             blocks,
             &entities,
-            horizon_core::version::DATA_VERSION,
+            horizon_world::WORLD_DATA_VERSION,
         )
     }
 
@@ -340,7 +340,7 @@ impl Game<'_> {
                         [0; 3],
                         Vec::new(),
                         &[],
-                        horizon_core::version::DATA_VERSION,
+                        horizon_world::WORLD_DATA_VERSION,
                     )
                 },
                 |e| e.tag,
@@ -414,6 +414,7 @@ impl Game<'_> {
             .filter(|k| area.is_inside([k.0, k.1, k.2]))
             .collect();
         for key in keys {
+            self.provenance_command_block([key.0, key.1, key.2], false, &[]);
             self.mark_block_entity_updated(key);
         }
         placed

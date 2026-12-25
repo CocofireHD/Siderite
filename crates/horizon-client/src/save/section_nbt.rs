@@ -35,9 +35,17 @@ pub(super) fn palettes(
     let blocks = section
         .blocks
         .pack_nbt(budget, |id| block_state_nbt(id, registry, tables));
-    let biomes = section
-        .biomes
-        .pack_nbt(budget, |id| string(&biomes.saved_name(id as u16)));
+    let name = |id| string(&biomes.saved_name(id as u16));
+    let biomes = if section.biomes.strategy().entries() == 64 && section.biomes.uniform().is_none()
+    {
+        // A custom generator can still supply quart cells. A mixed 26.4
+        // palette must contain an index for every block in the section.
+        let values: [u32; 4096] = std::array::from_fn(|i| section.biome_at_block(i));
+        super::PalettedContainer::from_values(super::BLOCK_BIOME_STRATEGY, &values)
+            .pack_nbt(None, name)
+    } else {
+        section.biomes.pack_nbt(budget, name)
+    };
     (blocks, biomes)
 }
 
@@ -245,6 +253,7 @@ pub(super) mod tests {
              chunks: &[Arc<Chunk>],
              palette_cache: Option<Arc<SavedPaletteBudget>>| {
                 let encoding = Arc::new(Encoding {
+                    provenance: false,
                     registry,
                     biomes: Arc::clone(&biomes),
                     tables: None,
@@ -353,6 +362,7 @@ pub(super) mod tests {
             None,
             SaveCaches {
                 palettes: Some(&budget),
+                provenance: false,
                 block_entities: None,
             },
         );
@@ -372,6 +382,7 @@ pub(super) mod tests {
             None,
             SaveCaches {
                 palettes: Some(&budget),
+                provenance: false,
                 block_entities: None,
             },
         );
@@ -413,6 +424,7 @@ pub(super) mod tests {
                     None,
                     SaveCaches {
                         palettes: Some(&save.section_palettes),
+                        provenance: false,
                         block_entities: None,
                     },
                 ),

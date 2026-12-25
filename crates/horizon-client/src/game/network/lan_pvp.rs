@@ -26,6 +26,7 @@ pub(super) fn meets_players(kind: &ProjectileKind) -> bool {
         kind,
         ProjectileKind::Arrow { .. }
             | ProjectileKind::Snowball
+            | ProjectileKind::IceBall
             | ProjectileKind::Egg
             | ProjectileKind::Thrown(_)
     )
@@ -92,10 +93,14 @@ const PVP_SOURCE: HurtSource<'static> = HurtSource {
 impl Strike {
     /// A plain blow by guest `attacker`, for the tests that land one.
     pub(super) fn test_blow(attacker: u32) -> Self {
+        Self::test_blow_with(attacker, 1.0)
+    }
+
+    pub(super) fn test_blow_with(attacker: u32, amount: f32) -> Self {
         Self {
             attacker: Some(attacker),
             creative: false,
-            amount: 1.0,
+            amount,
             scale: 1.0,
             crit: false,
             magic: false,

@@ -545,7 +545,7 @@ fn new_code(
     let (manifest, metadata) = if native {
         (
             format!(
-                "{}\n[native]\ngame = \"26.3\"\nhorizon = \"{horizon}\"\nmixins = \"{}\"\n",
+                "{}\n[native]\ngame = \"26.4.1\"\nhorizon = \"{horizon}\"\nmixins = \"{}\"\n",
                 include_str!("../template/native/horizon-mod.toml"),
                 horizon_mod_package::mixins_tool::REV,
             ),
@@ -755,7 +755,7 @@ mod tests {
                     "api": format!("native-1/{pin}/{pin}"),
                     "side": null,
                     "capabilities": [],
-                    "game": "26.3",
+                    "game": "26.4.1",
                     "requires": [],
                     "sha256": format!("{:x}", Sha256::digest(&bytes)),
                     "size": bytes.len(),

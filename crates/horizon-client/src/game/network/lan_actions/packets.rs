@@ -1,4 +1,5 @@
 use super::*;
+use horizon_core::provenance::Cause;
 
 impl Game<'_> {
     /// DedicatedServer.isUnderSpawnProtection: no operators, an operator or a
@@ -139,7 +140,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         // A dead player acts no more, but the death screen still respawns and chats: its
@@ -355,8 +356,23 @@ impl Game<'_> {
                     }
                 }
                 4 | 5 => {
+                    if let Some(host) = self.lan.as_mut()
+                        && host.hub.provenance_host().is_some_and(|standing| {
+                            let guest = &host.hub.guests[gi];
+                            guest
+                                .inventory
+                                .get(guest.selected)
+                                .and_then(Option::as_ref)
+                                .is_some_and(|stack| standing.holds(stack))
+                        })
+                    {
+                        host.hub.send_inventory(gi);
+                        return;
+                    }
                     if !spectator {
-                        self.guest_drop_held(gi, conn, a.action == 4);
+                        self.provenance_player_action(conn, Cause::Drop, |game| {
+                            game.guest_drop_held(gi, conn, a.action == 4);
+                        });
                     }
                 }
                 // RELEASE_USE_ITEM: ServerPlayer.releaseUsingItem.
@@ -365,9 +381,14 @@ impl Game<'_> {
                         g.release_using_item();
                     });
                 }
+                // CANCEL_USE_ITEM: ServerPlayer.cancelUsingItem, which is
+                // stopUsingItem alone (no releaseUsing, no spectator gate).
+                7 => {
+                    self.as_guest(conn, |g| g.stop_active_item_use());
+                }
                 // SWAP_ITEM_WITH_OFFHAND: the hands swap and the item in use stops
                 // (ServerGamePacketListenerImpl.handlePlayerAction), not for spectators.
-                7 if !spectator => {
+                8 if !spectator => {
                     // The mods hear the swap first (LivingSwapItemsEvent.Hands):
                     // they may stop it, and the client is sent its slots again,
                     // or change what each hand gets. The
@@ -456,7 +477,7 @@ impl Game<'_> {
                     }
                 }
                 // STAB: `PiercingWeapon.attack` of a left click with a spear.
-                8 if !spectator => self.guest_jab(conn),
+                9 if !spectator => self.guest_jab(conn),
                 _ => {}
             },
             // handleSetCarriedItem: a new slot stops a main-hand use.
@@ -551,7 +572,12 @@ impl Game<'_> {
                 host.hub.ack(conn, p.sequence);
                 let hit = Hit::from_use_item_on(&p);
                 let hand = if p.hand == 1 { Hand::Off } else { Hand::Main };
+                // An item put in a decorated pot: the ledger sees the hand and the pot.
+                let observation = self.provenance_pot_before(conn, hit.pos);
                 let _ = self.guest_use_item_on(conn, gi, hit, hand);
+                if let Some(observation) = observation {
+                    self.provenance_player_after(observation, Cause::Place, None);
+                }
             }
             S::UseItem(p) => {
                 let Some(host) = self.lan.as_mut() else {
@@ -602,7 +628,9 @@ impl Game<'_> {
                     return;
                 }
                 play.creative_drops += 20;
-                self.as_guest(conn, |g| g.player_drop(stack));
+                self.provenance_player_action(conn, Cause::CreativeSlot, |game| {
+                    game.as_guest(conn, |g| g.player_drop(stack));
+                });
             }
             S::SetCreativeModeSlot(p) => {
                 // Slot 0 is the crafting result: not a slot to set.
@@ -632,6 +660,7 @@ impl Game<'_> {
                         .update(gi, |g| g.menu_sent[p.slot as usize] = item);
                     return;
                 }
+                let observation = self.provenance_player_before(conn, None);
                 let slot = p.slot as usize;
                 let Some(host) = self.lan.as_mut() else {
                     return;
@@ -655,18 +684,10 @@ impl Game<'_> {
                         g.player_on_equip(equipment, old.as_ref(), item.as_ref());
                     });
                 }
+                if let Some(observation) = observation {
+                    self.provenance_player_after(observation, Cause::CreativeSlot, None);
+                }
             }
-            // The mods' `container_click` first: a canceled click changes nothing.
-            S::ContainerClick(p) if self.lan_container_click_vetoed(conn, &p) => {}
-            // AbstractContainerMenu.quickMoveStack of a mod container: the mods first.
-            S::ContainerClick(p) if self.lan_mod_quick_move(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_merchant_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_inventory_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_crafting_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_machine_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_station_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_lectern_click(conn, &p) => {}
-            S::ContainerClick(p) if self.lan_mount_click(conn, &p) => {}
             // ServerboundPlayerCommandPacket OPEN_INVENTORY: the ridden
             // mount's inventory (`HasCustomInventoryScreen`).
             S::PlayerCommand(p) if p.action == 5 => {
@@ -770,6 +791,24 @@ impl Game<'_> {
                 }
             }
             S::ContainerClick(p) => {
+                // The mods' veto precedes every implementation of the click.
+                if self.lan_container_click_vetoed(conn, &p) {
+                    return;
+                }
+                if self.quarantine_click(conn, gi, &p) {
+                    return;
+                }
+                if self.lan_mod_quick_move(conn, &p)
+                    || self.lan_merchant_click(conn, &p)
+                    || self.lan_inventory_click(conn, &p)
+                    || self.lan_crafting_click(conn, &p)
+                    || self.lan_machine_click(conn, &p)
+                    || self.lan_station_click(conn, &p)
+                    || self.lan_lectern_click(conn, &p)
+                    || self.lan_mount_click(conn, &p)
+                {
+                    return;
+                }
                 let Some(host) = self.lan.as_mut() else {
                     return;
                 };
@@ -779,7 +818,7 @@ impl Game<'_> {
                     .filter(|m| m.window == p.container)
                     .map(|m| m.slots);
                 let before = slots.and_then(|s| s.read(&self.world, &host.hub.guests[gi]));
-                let drops = self.lan_hub_click(conn, &p);
+                let (drops, observed) = self.lan_hub_click(conn, &p);
                 // A click that changed the container's slots: BlockEntity.setChanged,
                 // so comparators read it again (a double chest's other half follows).
                 let Some(host) = self.lan.as_ref() else {
@@ -794,7 +833,17 @@ impl Game<'_> {
                 if let Some(Slots::Block(key)) = slots {
                     self.store_cart_items(key);
                 }
-                self.drop_guest_items(gi, drops);
+                if let Some(observed) = observed {
+                    let mut spawned = Vec::with_capacity(drops.len());
+                    self.drop_guest_items_reporting(gi, drops, |game, id| {
+                        spawned.push(id.map(|id| game.provenance_entity_uuid(id)));
+                    });
+                    if let Some(host) = self.lan.as_mut() {
+                        observed.record(&mut host.hub, &p, &spawned);
+                    }
+                } else {
+                    self.drop_guest_items(gi, drops);
+                }
             }
             S::ContainerClose(p) => {
                 // A vehicle's menu closed: its slots go back to the vehicle
@@ -1205,7 +1254,7 @@ impl Game<'_> {
         });
         if picked.flatten().is_some()
             && let Some(host) = self.lan.as_ref()
-            && let Some(g) = host.hub.guests.iter().find(|g| g.conn == conn)
+            && let Some(g) = host.hub.guest(conn)
         {
             host.hub.send_to(
                 conn,

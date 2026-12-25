@@ -4,7 +4,7 @@
 //! ticker, in vanilla's list order (`horizon_client::block_entities`), in
 //! chunks that tick blocks. Sculk, brewing stands and pistons tick in their
 //! own passes.
-use super::Game;
+use super::{Game, natural_spawning::SpawnPlayers};
 use crate::game::published_loops::{Attributed, LoopFlow, LoopMod};
 use horizon_client::{
     Result,
@@ -16,6 +16,68 @@ use horizon_client::{
 use horizon_core::position::BlockPos;
 use horizon_gameplay::block_entity_ticks::{block_ticking_at, ticker_name};
 use horizon_world::registry::BlockStateId;
+
+/// Only negative proximity answers are cached. Activations, random
+/// draws, native hooks and newly woken spawners run on the server thread.
+struct SpawnerPass {
+    stamp: (u64, u64),
+    dimension: String,
+    snapshot: SpawnPlayers,
+    ranges: horizon_client::fast_hash::FxHashMap<Pos, f64>,
+}
+
+impl SpawnerPass {
+    fn prepare(game: &Game<'_>, awake: &[(Pos, u32, u64)]) -> Option<Self> {
+        let host = game.lan.as_ref()?;
+        if host.hub.guests.len() < 32
+            || awake.len() < 8
+            || game.player.is_some()
+            || game.lan_acting.is_some()
+            || horizon_client::parallel::lanes() < 2
+        {
+            return None;
+        }
+        let checks: Vec<_> = awake
+            .iter()
+            .filter_map(|&(pos, _, _)| {
+                let BlockEntity::Spawner(s) = game.world.block_entities.get(&pos)? else {
+                    return None;
+                };
+                Some((pos, f64::from(s.required_player_range)))
+            })
+            .collect();
+        let snapshot = SpawnPlayers::new(game);
+        let players = &snapshot.players;
+        let inactive = horizon_client::parallel::par_map(&checks, 8, |part, out| {
+            for &(pos, range) in part {
+                let [x, y, z] = [pos.0, pos.1, pos.2].map(|v| f64::from(v) + 0.5);
+                if !players.iter().any(|p| p.alive_near(x, y, z, range)) {
+                    out.push((pos, range));
+                }
+            }
+        });
+        Some(Self {
+            stamp: host.hub.guests.snapshot_stamp(),
+            dimension: host.hub.config.dimension.to_string(),
+            snapshot,
+            ranges: inactive.into_iter().collect(),
+        })
+    }
+
+    fn valid(&self, game: &Game<'_>) -> bool {
+        game.player.is_none()
+            && game.lan_acting.is_none()
+            && game.lan.as_ref().is_some_and(|host| {
+                self.stamp == host.hub.guests.snapshot_stamp()
+                    && self.dimension == host.hub.config.dimension
+            })
+    }
+    fn still_inactive(&self, game: &Game<'_>, pos: Pos) -> bool {
+        self.valid(game)
+            && matches!(game.world.block_entities.get(&pos), Some(BlockEntity::Spawner(s))
+                if self.ranges.get(&pos) == Some(&f64::from(s.required_player_range)))
+    }
+}
 
 /// What `block_entities.tick` is visiting: the kinds its dispatch ticks, read once per entry.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -347,6 +409,7 @@ impl Game<'_> {
         this.item_columns = Some(Default::default());
         this.pass_mobs = Some(Default::default());
         let awake = this.world.awake_block_entity_tickers();
+        let spawners = SpawnerPass::prepare(this, &awake);
         let wake_epoch = this.world.block_entities.wake_epoch();
         // Once something wakes mid-pass, the rest of the pass walks the full ticker list from
         // where it got to, skipping sleepers below: one switch, not a rebuild per wake.
@@ -409,11 +472,7 @@ impl Game<'_> {
                 if this.world.block_entities.get(&pos).is_some()
                     && this.world.block_entities.warn_invalid_once(ticker)
                 {
-                    let kind_name = this
-                        .world
-                        .block_entities
-                        .get(&pos)
-                        .map_or("?", ticker_name);
+                    let kind_name = this.world.block_entities.get(&pos).map_or("?", ticker_name);
                     let state = this.world.block(pos.0, pos.1, pos.2);
                     let state_name = this
                         .pack
@@ -423,7 +482,9 @@ impl Game<'_> {
                         .map_or("?", |definition| &*definition.name);
                     log::warn!(
                         "Horizon: Block entity {kind_name} @ ({}, {}, {}) state {state_name} invalid for ticking:",
-                        pos.0, pos.1, pos.2
+                        pos.0,
+                        pos.1,
+                        pos.2
                     );
                 }
                 continue;
@@ -473,11 +534,20 @@ impl Game<'_> {
                 TickedKind::Beacon => this.tick_beacon_at(pos),
                 TickedKind::CreakingHeart => this.tick_creaking_heart(pos)?,
                 TickedKind::Spawner => {
-                    this.tick_spawner(pos)?;
+                    if !spawners
+                        .as_ref()
+                        .is_some_and(|batch| batch.still_inactive(this, pos))
+                    {
+                        this.tick_spawner(pos)?;
+                    }
                     this.spawner_tick_positions.push(pos);
                 }
                 TickedKind::TrialSpawner => {
-                    this.tick_trial_spawner(pos)?;
+                    let players = spawners
+                        .as_ref()
+                        .filter(|p| p.valid(this))
+                        .map(|p| &p.snapshot);
+                    this.tick_trial_spawner(pos, players)?;
                     this.trial_spawner_tick_positions.push(pos);
                 }
                 TickedKind::Vault => this.tick_vault(pos)?,
@@ -663,6 +733,11 @@ impl Game<'_> {
     /// `AbstractFurnaceBlockEntity.serverTick` of the furnace at `pos`, and
     /// its block's `lit` following it.
     pub(super) fn tick_furnace(&mut self, pos: Pos) -> Result<()> {
+        if matches!(self.world.block_entities.get(&pos), Some(BlockEntity::Furnace(f))
+            if f.items[..2].iter().flatten().any(|stack| self.quarantine_holds(stack)))
+        {
+            return Ok(());
+        }
         // What the hooks need from before the tick, without cloning stacks: the
         // fuel's id only while the furnace is out (it can light this tick), the
         // input's id (a last item is gone after it smelts) and the result count.
@@ -748,6 +823,14 @@ impl Game<'_> {
         }
         if let Some((Some(item), result)) = smelted {
             self.native_furnace_smelt([pos.0, pos.1, pos.2], &item, &result);
+            if let Some(mint) = super::provenance_mint::MintHost::new(self.lan.as_ref(), self.dim)
+                && let Some(BlockEntity::Furnace(furnace)) = self.world.block_entities.get_mut(&pos)
+                && let Some(stack) = &mut furnace.items[2]
+                && stack.item == result
+                && stack.count > before.3
+            {
+                mint.furnace_result(world_items!(self), stack, [pos.0, pos.1, pos.2], before.3);
+            }
         }
         for stack in drops {
             self.campfire_drop(pos, stack);

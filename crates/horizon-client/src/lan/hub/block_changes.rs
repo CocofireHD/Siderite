@@ -13,7 +13,68 @@ use horizon_protocol::{
 };
 use std::{borrow::Cow, sync::Arc};
 
+type Recipient = (usize, Option<Level>);
+type SentColumns = crate::fast_hash::FxHashSet<(i32, i32)>;
+
+/// Membership and the light border are read-only for a whole broadcast.
+/// Workers see only sent sets. Writes, replay records and mod callbacks stay
+/// on the server thread in section order, then guest order.
+fn recipients(
+    viewers: &[(Recipient, &SentColumns)],
+    key: (i32, i32),
+    border: bool,
+) -> Vec<Recipient> {
+    let (x, z) = key;
+    viewers
+        .iter()
+        .filter_map(|&(recipient, sent)| {
+            (sent.contains(&key)
+                && (!border
+                    || (-1..=1).any(|dz| (-1..=1).any(|dx| !sent.contains(&(x + dx, z + dz))))))
+            .then_some(recipient)
+        })
+        .collect()
+}
+
 impl Hub {
+    /// Gather a batch before changing the hub. Small updates use the
+    /// single-column path to avoid building a second view of the guests.
+    fn recipient_batch(
+        &self,
+        columns: impl ExactSizeIterator<Item = (i32, i32)>,
+        border: bool,
+    ) -> Option<std::vec::IntoIter<Vec<Recipient>>> {
+        // Keep the scratch output bounded even for a bulk edit visible
+        // to every player. Oversized edits use the streaming path.
+        let pairs = self.guests.len().saturating_mul(columns.len());
+        if columns.len() < 4 || !(4096..=1_048_576).contains(&pairs) || crate::parallel::lanes() < 2
+        {
+            return None;
+        }
+        let viewed = self.viewed.active();
+        let viewers: Vec<_> = self
+            .guests
+            .iter()
+            .enumerate()
+            .filter_map(|(i, g)| {
+                if self.watches(g) {
+                    Some(((i, None), &g.sent_chunks))
+                } else if viewed {
+                    self.view_here(g).map(|v| ((i, Some(v.level)), &v.sent))
+                } else {
+                    None
+                }
+            })
+            .collect();
+        let keys: Vec<_> = columns.collect();
+        Some(
+            crate::parallel::par_map(&keys, 4, |part, out| {
+                out.extend(part.iter().map(|&key| recipients(&viewers, key, border)));
+            })
+            .into_iter(),
+        )
+    }
+
     /// The players sent chunk `key` of the level in place: those in it (None), and those whose
     /// client views it, with the level to wrap with. The chunks each was sent come with it.
     fn chunk_holders(
@@ -77,18 +138,20 @@ impl Hub {
         let mut changes: Vec<_> = log.drain().collect();
         // One entry per column, so the order is the columns'.
         changes.sort_unstable_by_key(|&(column, _)| column);
+        let mut batch = self.recipient_batch(changes.iter().map(|&(key, _)| key), true);
         for ((x, z), sections) in changes {
             if let Some(far) = self.far.as_mut() {
                 far.changed(x, z);
             }
-            let viewers: Vec<(usize, Option<Level>)> = self
-                .chunk_holders((x, z))
-                .into_iter()
-                .filter(|(_, _, sent)| {
-                    (-1..=1).any(|dz| (-1..=1).any(|dx| !sent.contains(&(x + dx, z + dz))))
-                })
-                .map(|(i, level, _)| (i, level))
-                .collect();
+            let viewers = batch.as_mut().and_then(Iterator::next).unwrap_or_else(|| {
+                self.chunk_holders((x, z))
+                    .into_iter()
+                    .filter(|(_, _, sent)| {
+                        (-1..=1).any(|dz| (-1..=1).any(|dx| !sent.contains(&(x + dx, z + dz))))
+                    })
+                    .map(|(i, level, _)| (i, level))
+                    .collect()
+            });
             if viewers.is_empty() {
                 continue;
             }
@@ -256,11 +319,15 @@ impl Hub {
         for key in protected_sections {
             sections.entry(key).or_default();
         }
+        let mut batch = self.recipient_batch(sections.keys().map(|&(x, _, z)| (x, z)), false);
         for ((sx, sy, sz), positions) in sections {
             if let Some(far) = self.far.as_mut() {
                 far.changed(sx, sz);
             }
-            let holders = self.holders((sx, sz));
+            let holders = batch
+                .as_mut()
+                .and_then(Iterator::next)
+                .unwrap_or_else(|| self.holders((sx, sz)));
             if holders.is_empty() {
                 continue;
             }
@@ -427,6 +494,28 @@ impl Hub {
             .map(|(i, level, _)| (i, level))
             .collect()
     }
+}
+
+#[test]
+fn change_recipients_distinguish_interior_border_and_missing_columns() {
+    let full: SentColumns = (-2..=0)
+        .flat_map(|x| (4..=6).map(move |z| (x, z)))
+        .collect();
+    let mut edge = full.clone();
+    edge.remove(&(0, 6));
+    let missing = SentColumns::default();
+    let level = Level::Index(3);
+    let viewers = [
+        ((4, None), &full),
+        ((8, Some(level)), &edge),
+        ((9, None), &missing),
+    ];
+    assert_eq!(
+        recipients(&viewers, (-1, 5), false),
+        [(4, None), (8, Some(level))]
+    );
+    assert_eq!(recipients(&viewers, (-1, 5), true), [(8, Some(level))]);
+    assert_eq!(recipients(&viewers, (0, 6), true), [(4, None)]);
 }
 
 /// The holders in the level in place: the prediction's replay is of them only.

@@ -14,7 +14,7 @@
         },
         "engine": {
           "low_memory": false,
-          "parallel_tick": false,
+          "parallel_tick": true,
           "path": "",
           "resources": "",
           "restart_on_crash": true

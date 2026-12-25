@@ -55,6 +55,23 @@ impl SectionMask {
     pub fn from(self, i: usize) -> Self {
         self & !Self::below(i)
     }
+    /// The lowest index from `i` up, without building the `from(i)` mask.
+    #[inline]
+    pub fn next_from(self, i: usize) -> Option<usize> {
+        let first = i >> 6;
+        let mut word = first;
+        while word < self.0.len() {
+            let mut w = self.0[word];
+            if word == first {
+                w &= u64::MAX << (i & 63);
+            }
+            if w != 0 {
+                return Some(word * 64 + w.trailing_zeros() as usize);
+            }
+            word += 1;
+        }
+        None
+    }
     /// The indexes, lowest first.
     pub fn iter(self) -> Indexes {
         Indexes(self)
@@ -136,6 +153,9 @@ mod tests {
         assert_eq!(mask.from(24).iter().collect::<Vec<_>>(), [63, 130, 255]);
         assert_eq!(mask.from(256), SectionMask::EMPTY);
         assert_eq!(mask.from(0), mask);
+        for start in 0..=SectionMask::CAPACITY + 1 {
+            assert_eq!(mask.next_from(start), mask.iter().find(|&i| i >= start));
+        }
         assert!(SectionMask::EMPTY.is_empty() && !mask.is_empty());
     }
 

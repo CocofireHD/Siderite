@@ -12,6 +12,8 @@ mod lifetime_tests;
 #[cfg(test)]
 mod paddle_sound_tests;
 mod placement;
+#[cfg(test)]
+mod rider_fall_tests;
 pub(super) use placement::OutlineFluidRay;
 
 pub(super) use horizon_client_gameplay::boat_models::BoatModels;
@@ -1284,7 +1286,7 @@ impl Game<'_> {
             self.post_game_event("minecraft:entity_place", at, ctx);
         }
         if !self.creative {
-            self.consume_held();
+            self.consume_held_for_transfer();
         }
         self.award_stat("used", &stack.item, 1);
         self.swing_arm();

@@ -25,6 +25,7 @@ use std::{
 /// generator's scratch buffers ([`ChunkGenerator::idle`]).
 pub const IDLE_RELEASE: std::time::Duration = std::time::Duration::from_secs(5);
 
+mod admission;
 /// Worker CPU time and job counts by kind, for benchmarks
 /// (`examples/gen_light_bench.rs`). Off unless enabled: a relaxed load per
 /// job then.
@@ -224,6 +225,12 @@ pub trait LodSource: Send + Sync {
     /// Whether its samplers' `observed` chunks become its own (a server's
     /// kept terrain): tiles sampled without one are sampled again.
     fn keeps_observed(&self) -> bool {
+        false
+    }
+    fn invalidated(&self) -> bool {
+        false
+    }
+    fn validation_accepted(&self) -> bool {
         false
     }
 }
@@ -840,6 +847,7 @@ pub struct PlanResume {
     stale: Vec<((i32, i32, i32), SectionMesh)>,
     deferred: std::vec::IntoIter<Done>,
     received: VecDeque<Done>,
+    remaining_columns: usize,
 }
 
 /// A streaming update paused before scheduling generation after proto checkout.
@@ -905,6 +913,11 @@ pub struct Streaming {
     /// simulated area grows while ticks run over budget, and players wait
     /// for terrain instead of the tick melting.
     pub finalize_per_update: usize,
+    /// Outstanding work the terrain pool can take between streaming updates,
+    /// in units of one worker's normal batch. The pool size itself is fixed.
+    terrain_slots: usize,
+    /// Decorated and ready, but outside the last submission budget.
+    waiting_to_finish: usize,
     /// `ChunkGenerator::decorates_beside_final`.
     saves_beside_final: bool,
     lighting: FxHashMap<(i32, i32), u64>,
@@ -925,10 +938,12 @@ pub struct Streaming {
     saves: Arc<dyn Saves>,
     /// Results received while `save` waited, for the next `update`.
     deferred: Vec<Done>,
+    /// Finished columns beyond the last streaming update's admission budget.
+    admission_backlog: VecDeque<Done>,
     /// Per-update collection scratch, retained to avoid allocator churn while
     /// the view is moving or many columns are dirty.
     received_scratch: VecDeque<Done>,
-    finalize_scratch: Vec<(i32, i32)>,
+    finalize_scratch: Vec<(i64, i32, i32)>,
     light_scratch: Vec<(i64, i32, i32)>,
     gone_scratch: Vec<(i32, i32)>,
     mesh_candidates_scratch: Vec<(i64, i32, i32, SectionMask)>,
@@ -995,6 +1010,11 @@ pub struct Streaming {
     /// Edit sequence at each in-flight light job's snapshot.
     light_snapshots: FxHashMap<(i32, i32), u64>,
     pub generated_total: u64,
+    /// First admissions of newly generated columns. Unlike generated_total,
+    /// this excludes ordinary reads of already saved terrain.
+    pub new_columns_total: u64,
+    /// Dedicated benchmark only. Drained once a tick to match admissions to player areas.
+    pub audit_new_columns: Option<Vec<(i32, i32)>>,
     pub meshed_total: u64,
     /// Chunks come from a server (`insert_remote`/`forget`): nothing is
     /// generated and columns are only unloaded when the server says so.
@@ -1554,6 +1574,8 @@ impl Streaming {
             finishing: Default::default(),
             decorates: generator.decorates(),
             finalize_per_update: usize::MAX,
+            terrain_slots: workers,
+            waiting_to_finish: 0,
             saves_beside_final: generator.decorates_beside_final(),
             lighting: Default::default(),
             meshing: Default::default(),
@@ -1565,6 +1587,7 @@ impl Streaming {
             written: Default::default(),
             saves,
             deferred: Vec::new(),
+            admission_backlog: VecDeque::new(),
             received_scratch: VecDeque::new(),
             finalize_scratch: Vec::new(),
             light_scratch: Vec::new(),
@@ -1601,6 +1624,8 @@ impl Streaming {
             light_edit_sequence: 0,
             light_snapshots: Default::default(),
             generated_total: 0,
+            new_columns_total: 0,
+            audit_new_columns: None,
             meshed_total: 0,
             remote: false,
             relight_resent: false,
@@ -1897,6 +1922,10 @@ impl Streaming {
         // neighbours still light themselves from it.
         let loaded = chunk.light_loaded;
         let new = self.dropped_new.remove(&key) || chunk.generated;
+        self.new_columns_total += u64::from(new);
+        if new && let Some(audit) = &mut self.audit_new_columns {
+            audit.push(key);
+        }
         world.loaded_chunks.push((key.0, key.1, new));
         chunk.dynamic_pending = self.light_tables.holds_dynamic(&chunk);
         world.chunks.insert(key, Arc::new(chunk));
@@ -2046,6 +2075,22 @@ impl Streaming {
     pub fn pending(&self) -> usize {
         self.shared.queue.lock().unwrap().len()
     }
+
+    /// Ready columns held back at submission or installation. A finished
+    /// job waiting for installation is no longer a proto waiting to finish.
+    pub fn waiting_columns(&self) -> usize {
+        self.waiting_to_finish
+            .saturating_add(self.admission_backlog.len())
+    }
+
+    pub fn pace_server_terrain(&mut self, avg_ms: f64) {
+        (self.finalize_per_update, self.terrain_slots) = admission::server_limits(
+            avg_ms,
+            self.workers,
+            self.waiting_columns(),
+            self.finishing.len(),
+        );
+    }
     /// Whether any chunk is queued or on its way from generation to a mesh.
     pub fn busy(&self) -> bool {
         self.chunks_in_flight() || !self.meshing.is_empty() || self.pending() != 0
@@ -2166,34 +2211,10 @@ impl Streaming {
         self.requeue();
         self.relight_edits(world);
         hz_laps.lap("st_relight_edits");
-        let mut deferred: Vec<Done> = std::mem::take(&mut self.deferred);
+        let deferred = std::mem::take(&mut self.deferred).into_iter();
         let mut received = std::mem::take(&mut self.received_scratch);
         self.shared.done.take_into(&mut received);
-        if self.finalize_per_update != usize::MAX {
-            // Admit at most the budget of generated columns this update:
-            // the deferred excess (and any beyond the budget here) waits
-            // in `self.deferred` for the next one, still ahead of newer
-            // results. Every other result kind flows as before.
-            let mut admitted = deferred
-                .iter()
-                .filter(|done| matches!(done, Done::Generated(_)))
-                .count();
-            let mut kept: Vec<Done> = Vec::with_capacity(received.len());
-            let mut excess: Vec<Done> = Vec::new();
-            for done in received.drain(..) {
-                if matches!(done, Done::Generated(_)) && admitted >= self.finalize_per_update {
-                    excess.push(done);
-                    continue;
-                }
-                if matches!(done, Done::Generated(_)) {
-                    admitted += 1;
-                }
-                kept.push(done);
-            }
-            received = kept.into();
-            self.deferred = excess;
-        }
-        let deferred = deferred.into_iter();
+        let remaining_columns = self.finalize_per_update;
         self.resume_plan_update(
             world,
             PlanResume {
@@ -2202,6 +2223,7 @@ impl Streaming {
                 stale: Vec::new(),
                 deferred,
                 received,
+                remaining_columns,
             },
         )
     }
@@ -2209,11 +2231,15 @@ impl Streaming {
     /// Resume processing the same batch after the caller saves a late column.
     pub fn resume_plan_update(&mut self, world: &mut World, mut resume: PlanResume) -> PlanStep {
         let mut hz_laps = crate::spans::laps();
-        while let Some(done) = resume
-            .deferred
-            .next()
-            .or_else(|| resume.received.pop_front())
-        {
+        while let Some(done) = admission::next_result(
+            &mut self.admission_backlog,
+            &mut resume.remaining_columns,
+            resume
+                .deferred
+                .by_ref()
+                .chain(std::iter::from_fn(|| resume.received.pop_front())),
+            |done| matches!(done, Done::Generated(_)),
+        ) {
             match done {
                 Done::Proto(x, z, proto, decorated) => {
                     self.generation_scan.exhausted = false;
@@ -2421,12 +2447,16 @@ impl Streaming {
             });
         }
         // Finalize chunks whose neighbourhood is decorated.
+        self.waiting_to_finish = 0;
         if !self.protos.is_empty() {
             let mut finalize = std::mem::take(&mut self.finalize_scratch);
             finalize.clear();
             {
                 let ranges = self.ranges();
                 for (&(x, z), proto) in &self.protos {
+                    if self.finalize_per_update == 0 {
+                        break;
+                    }
                     if proto.is_none()
                         || world.chunks.contains_key(&(x, z))
                         || self.finishing.contains(&(x, z))
@@ -2441,17 +2471,22 @@ impl Streaming {
                         })
                     });
                     if ready {
-                        finalize.push((x, z));
+                        // When admission is paced, finish the columns under
+                        // players before the edges of other players' views.
+                        let rank = if self.finalize_per_update == usize::MAX {
+                            0
+                        } else {
+                            ranges.priority(x, z)
+                        };
+                        finalize.push((rank, x, z));
                     }
                 }
             }
-            let mut submitted = 0usize;
-            let mut deferred: Vec<(i32, i32)> = Vec::new();
-            for (x, z) in finalize.drain(..) {
-                if submitted >= self.finalize_per_update {
-                    deferred.push((x, z));
-                    continue;
-                }
+            if finalize.len() > self.finalize_per_update {
+                self.waiting_to_finish = finalize.len() - self.finalize_per_update;
+                nearest_first(&mut finalize, self.finalize_per_update);
+            }
+            for (_, x, z) in finalize.drain(..) {
                 let proto = self
                     .protos
                     .remove(&(x, z))
@@ -2461,16 +2496,14 @@ impl Streaming {
                 self.finishing.insert((x, z));
                 self.written.remove(&(x, z));
                 self.submit(Some((x, z)), 0, Job::Finish(proto));
-                submitted += 1;
             }
-            finalize.extend(deferred);
             self.finalize_scratch = finalize;
         }
         hz_laps.lap("st_finalize");
         // Decorate chunks whose 3x3 proto neighbourhood is available, in
         // vanilla's order: decoration is order dependent where write regions
         // overlap (see `DecorationOrder`).
-        let workers = self.workers;
+        let slots = self.terrain_slots;
         if self.decorates && self.order_area != Some((self.center, self.radius)) {
             let (decorated, chunks) = (&self.decorated, &world.chunks);
             // The render distance is the server view distance in singleplayer.
@@ -2490,7 +2523,7 @@ impl Streaming {
             };
             retain_decoration_order(&mut self.decoration_order, &ranges, &self.protos);
         }
-        if self.decorates && self.decorating < workers * 2 && !self.protos.is_empty() {
+        if self.decorates && self.decorating < slots * 2 && !self.protos.is_empty() {
             // A wanted chunk holds back higher-ranked ones only if it can be
             // decorated: every neighbour in its 3x3 is either final (when the
             // generator decorates beside final chunks) or generated as a proto.
@@ -2541,7 +2574,7 @@ impl Streaming {
                 // took most of the thread that runs it while the world loaded.
                 let waiting: std::cell::RefCell<FxHashMap<(i32, i32), bool>> = Default::default();
                 while let Some(std::cmp::Reverse((_, x, z))) = wanted.pop() {
-                    if self.decorating >= workers * 2 {
+                    if self.decorating >= slots * 2 {
                         break;
                     }
                     if self.decoration_order.blocked(x, z, |nx, nz| {
@@ -2599,7 +2632,7 @@ impl Streaming {
             }
         }
         hz_laps.lap("st_decorate");
-        self.schedule_generation(world, workers);
+        self.schedule_generation(world, slots);
         hz_laps.lap("st_generate");
         // Lighting once all neighbours exist, nearest first and only as
         // much of it as the workers can chew. Vanilla's light engine also
@@ -2610,7 +2643,7 @@ impl Streaming {
         // were queued for (#3629). What stays in `dirty_light` is asked
         // for again, from the current centre, as capacity frees.
         if !world.dirty_light.is_empty() {
-            let room = (self.workers * 4).saturating_sub(self.lighting.len());
+            let room = (slots * 4).saturating_sub(self.lighting.len());
             {
                 let ranges = self.ranges();
                 for &(x, z) in world.dirty_light.iter() {
@@ -2774,7 +2807,7 @@ impl Streaming {
         self.mesh_columns_scratch = columns;
         (uploads, removed)
     }
-    fn schedule_generation(&mut self, world: &World, workers: usize) {
+    fn schedule_generation(&mut self, world: &World, slots: usize) {
         let input = GenerationInputs {
             ranges: Ranges {
                 center: self.center,
@@ -2792,7 +2825,7 @@ impl Streaming {
             decorates: self.decorates,
             remote: self.remote,
         };
-        if let Some(wanted) = self.generation_scan.candidates(input, workers * 3) {
+        if let Some(wanted) = self.generation_scan.candidates(input, slots * 3) {
             for (_, x, z) in wanted {
                 self.generating.insert((x, z));
                 self.submit(Some((x, z)), 0, Job::Generate(x, z));
@@ -2972,6 +3005,18 @@ impl Streaming {
         }
     }
 
+    /// Closing saves don't run subsequent streaming updates. Drain columns
+    /// already held by the streamer before waiting on the worker channel.
+    fn pop_finished_for_save(&mut self) -> Option<Done> {
+        self.admission_backlog.pop_front().or_else(|| {
+            let index = self
+                .deferred
+                .iter()
+                .position(|done| matches!(done, Done::Generated(_)))?;
+            Some(self.deferred.remove(index))
+        })
+    }
+
     /// Check out the proto saves, yielding for late full saves first.
     pub fn prepare_save(
         &mut self,
@@ -2987,12 +3032,21 @@ impl Streaming {
             .shared
             .aborted
             .load(std::sync::atomic::Ordering::Relaxed);
-        while (self.saving > 0)
-            || (!aborted
-                && (self.decorating > 0 || !self.finishing.is_empty() || !self.viewing.is_empty()))
-        {
-            let left = deadline.saturating_duration_since(std::time::Instant::now());
-            match self.shared.done.recv_timeout(left) {
+        loop {
+            let done = if let Some(done) = self.pop_finished_for_save() {
+                Some(done)
+            } else if (self.saving > 0)
+                || (!aborted
+                    && (self.decorating > 0
+                        || !self.finishing.is_empty()
+                        || !self.viewing.is_empty()))
+            {
+                let left = deadline.saturating_duration_since(std::time::Instant::now());
+                self.shared.done.recv_timeout(left)
+            } else {
+                break;
+            };
+            match done {
                 Some(Done::Decorated(x, z, region, finals, writes)) => {
                     self.receive_decorated(x, z, *region, finals, writes, world)
                 }
@@ -3049,7 +3103,10 @@ impl Streaming {
         mut now: impl FnMut() -> std::time::Instant,
     ) -> SaveStep {
         while now() < deadline {
-            let Some(done) = self.shared.done.try_recv() else {
+            let Some(done) = self
+                .pop_finished_for_save()
+                .or_else(|| self.shared.done.try_recv())
+            else {
                 break;
             };
             match done {
@@ -4431,6 +4488,7 @@ mod tests {
         let generator = Arc::new(Generator::default());
         let mut streaming = Streaming::new(generator.clone(), context, 1);
         streaming.radius = 0;
+        streaming.finalize_per_update = 1;
         let mut world = World::new(BlockStateId(0), 0);
         let late = |x| {
             let mut chunk = Chunk::empty(x, 0);
@@ -4445,10 +4503,15 @@ mod tests {
         };
         assert!(generator.0.lock().unwrap().is_empty());
         streaming.save_finished(chunk);
-        let PlanStep::Save { chunk, resume } = streaming.resume_plan_update(&mut world, resume)
-        else {
-            panic!("second plan yield")
+        // Resuming after saving the first column must not reset its update's budget.
+        assert!(matches!(
+            streaming.resume_plan_update(&mut world, resume),
+            PlanStep::Ready(_)
+        ));
+        let PlanStep::Save { chunk, resume } = streaming.begin_plan_update(&mut world) else {
+            panic!("deferred column must yield on the next update")
         };
+        assert_eq!(chunk.x, 101);
         assert_eq!(*generator.0.lock().unwrap(), [(100, 0)]);
         streaming.save_finished(chunk);
         assert!(matches!(
@@ -4481,6 +4544,11 @@ mod tests {
         streaming.save_finished(chunk);
         streaming.finishing.insert((103, 0));
         streaming.shared.done.send(late(103));
+        streaming.finalize_per_update = 0;
+        assert!(matches!(
+            streaming.begin_plan_update(&mut world),
+            PlanStep::Ready(_)
+        ));
         let deadline = std::time::Instant::now() + std::time::Duration::from_secs(1);
         let SaveStep::Full(chunk) = streaming.prepare_save(&mut world, true, deadline) else {
             panic!("blocking yield")

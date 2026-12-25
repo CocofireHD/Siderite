@@ -38,6 +38,39 @@ fn ender_menu(window: i32) -> Menu {
     }
 }
 
+#[test]
+fn block_menu_openers_follow_positions_and_join_order_even_after_unwind() {
+    use crate::lan::guest::GuestKind;
+    let (mut hub, _) = hub_with_a_guest();
+    let _second = add_broadcast_test_guest(&mut hub, 2);
+    let guests = &mut hub.guests;
+    let mut menu = ender_menu(2);
+    menu.pos = Some((2, 64, 0));
+    guests.update(1, |g| g.menu = Some(menu));
+    let positions = |guests: &crate::lan::guest_list::GuestList| {
+        guests
+            .block_menu_iter()
+            .map(|g| g.menu.as_ref().unwrap().pos.unwrap().0)
+            .collect::<Vec<_>>()
+    };
+    guests.update(0, |g| g.menu = Some(ender_menu(1)));
+    assert_eq!(positions(guests), [2]);
+    guests.update(0, |g| g.menu.as_mut().unwrap().pos = Some((1, 64, 0)));
+    assert_eq!(positions(guests), [1, 2]);
+    guests.reverse();
+    assert_eq!(positions(guests), [2, 1]);
+    guests.update(0, |g| g.kind = GuestKind::Fake);
+    assert_eq!(positions(guests), [1]);
+    let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        guests.update(1, |g| {
+            g.menu = None;
+            panic!("interrupted menu close");
+        });
+    }));
+    assert!(result.is_err());
+    assert!(positions(guests).is_empty());
+}
+
 /// What a shulker's `minecraft:container` component holds, as the packet
 /// carries it: each filled slot and the count it was sent with. `None` when
 /// the stack goes out without its contents.

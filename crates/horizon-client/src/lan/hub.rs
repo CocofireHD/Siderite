@@ -436,6 +436,7 @@ pub struct Hub {
     pub entity_colliders: Vec<horizon_core::geometry::Aabb>,
     /// The anticheat, when `server.toml` turns it on (dedicated servers).
     pub anticheat: Option<Box<super::anticheat::Anticheat>>,
+    pub(super) provenance: Option<Box<super::provenance::ProvenanceHost>>,
     /// The chat filter, when `server.toml` turns it on (dedicated servers).
     pub chat_filter: Option<Box<dyn horizon_server_files::chat_guard::ChatGuard>>,
     /// The far ring, when `server.toml`'s `max_view_distance` turns it on (dedicated servers).
@@ -772,6 +773,24 @@ fn requeue_ring(
     queue.sort_by_key(|&(x, z)| i64::from(x - cx).pow(2) + i64::from(z - cz).pow(2));
 }
 
+/// Remove sorted, distinct batch indices, moving each surviving run at most once.
+fn remove_batch(queue: &mut Vec<(i32, i32)>, indices: &[usize]) {
+    let Some((&first, rest)) = indices.split_first() else {
+        return;
+    };
+    let mut write = first;
+    let mut read = first + 1;
+    for &index in rest {
+        if read < index {
+            queue.copy_within(read..index, write);
+            write += index - read;
+        }
+        read = index + 1;
+    }
+    queue.copy_within(read.., write);
+    queue.truncate(queue.len() - indices.len());
+}
+
 /// A player's next chunks (`Hub::next_batch`), with their places in its queues: the view's, then
 /// the far ring's. Missing saved columns stay queued for a later retry.
 struct Batch<'w> {
@@ -871,6 +890,7 @@ impl Hub {
             move_credit: 1,
             entity_colliders: Vec::new(),
             anticheat: None,
+            provenance: None,
             chat_filter: None,
             far: None,
             singleplayer_owner: None,
@@ -1626,7 +1646,7 @@ impl Hub {
 
     /// PlayerList.placeNewPlayer for a guest whose saved state is loaded.
     pub fn place_new_player(&mut self, conn: u32, ctx: &mut TickCtx) {
-        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+        let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
         if !self.guests[i].participates_online() {
@@ -2134,6 +2154,7 @@ impl Hub {
     /// Whether vanilla's command tree has a command of this name.
     pub fn vanilla_command(&self, name: &str) -> bool {
         self.sync.commands.as_ref().is_some_and(|t| t.has(name))
+            || (name == "antidupe" && self.provenance_on())
     }
 
     /// The key [`Hub::set_mod_commands`] last had: the game compares it
@@ -2167,11 +2188,19 @@ impl Hub {
         match &self.sync.commands {
             Some(tree) => {
                 let dedicated = !self.config.integrated;
+                let mut extra = super::commands::with_session_tools(&self.mod_commands.0);
+                if let Some(sink) = self.provenance() {
+                    super::commands::with_provenance_tools(
+                        &mut extra,
+                        sink.alert_level().max(1),
+                        self.quarantine_enabled(),
+                    );
+                }
                 tree.packet_with_features(
                     permission,
                     dedicated,
                     &self.sync.builtin,
-                    &super::commands::with_session_tools(&self.mod_commands.0),
+                    &extra,
                     &self.sync.features,
                     &self.rule_registry,
                 )
@@ -2492,18 +2521,22 @@ impl Hub {
                 }
                 NetEvent::Left(conn, reason) => {
                     credits.push(credit);
-                    if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
+                    if let Some(i) = self.guests.connection_index(conn) {
                         let g = self.remove_guest(i, &reason);
                         events.push(self.leave_event(g));
                     }
                 }
                 NetEvent::Packet(conn, packet, bytes) => {
-                    self.update_guest(conn, |g| {
+                    if let Some(i) = self.guests.connection_index(conn) {
+                        let g = &self.guests[i];
                         g.sender.undrained.taken(bytes);
                         if g.left_reason.is_empty() {
-                            g.inbox.push_back(InboxItem::Packet(*packet, Some(credit)));
+                            self.guests
+                                .inbox_mut(i)
+                                .unwrap()
+                                .push_back(InboxItem::Packet(*packet, Some(credit)));
                         }
-                    });
+                    }
                 }
                 NetEvent::Duplicate(uuid) => {
                     credits.push(credit);
@@ -2961,6 +2994,7 @@ impl Hub {
     /// keep their order. The far ring's chunks the level doesn't hold go as
     /// the save's readers made them.
     fn update_chunks(&mut self, ctx: &TickCtx) {
+        let mut phases = crate::spans::laps();
         let world = &*ctx.world;
         self.prepare_terrain_pass();
         if let Some(far) = self.far.as_mut() {
@@ -3054,26 +3088,20 @@ impl Hub {
                 (i, taken, far, bodies)
             })
             .collect();
+        phases.lap("lan_chunks_select");
         let chunks = &columns.chunks;
         self.encoder.warm(chunks);
+        phases.lap("lan_chunks_warm");
         // A column one batch takes keeps its own buffer. One that several take is
         // copied into shared storage once, and each batch queues a reference to it.
-        let mut encoded: Vec<super::Body> = self
-            .encoder
-            .bodies_with(chunks, world, &|x, z| {
-                ctx.streaming.and_then(|s| s.proto_sections(x, z))
-            })
-            .into_iter()
-            .zip(&columns.uses)
-            .map(|(body, &uses)| {
-                if uses == 1 {
-                    super::Body::Owned(body)
-                } else {
-                    super::Body::shared(body)
-                }
-            })
-            .collect();
+        let mut encoded: Vec<super::Body> = self.encoder.batch_bodies(
+            chunks,
+            world,
+            &|x, z| ctx.streaming.and_then(|s| s.proto_sections(x, z)),
+            &columns.uses,
+        );
         self.encoder.clear_batch_wire();
+        phases.lap("lan_chunks_encode");
         for (i, taken, far, batch) in batches {
             let g = &self.guests[i];
             let keys = taken
@@ -3125,29 +3153,26 @@ impl Hub {
                         self.chunk_watches.push(g, ChunkWatchKind::Sent, key);
                     }
                 }
-                let mut seen: Vec<_> = taken
-                    .into_iter()
-                    .rev()
-                    .map(|idx| g.chunk_queue.remove(idx))
-                    .collect();
+                // Keep the original reverse order for snapshots and sent-chunk tracking.
+                let near_keys = taken.iter().rev().map(|&idx| g.chunk_queue[idx]);
+                let far_keys = far.iter().rev().map(|&idx| g.far_queue[idx]);
                 if self.sync_attachments {
                     queue_snapshots(
                         &mut self.attachment_snapshots,
                         g.uuid,
-                        seen.iter().map(|&(x, z)| Holder::Chunk([x, z])),
+                        near_keys.clone().map(|(x, z)| Holder::Chunk([x, z])),
                     );
-                }
-                g.far_cursor -= far.iter().filter(|&&idx| idx < g.far_cursor).count();
-                seen.extend(far.into_iter().rev().map(|idx| {
-                    let key = g.far_queue.remove(idx);
-                    if self.sync_attachments && g.negotiated_attachment_sync() {
-                        g.far_sent_chunks.insert(key);
+                    if g.negotiated_attachment_sync() {
+                        g.far_sent_chunks.extend(far_keys.clone());
                     }
-                    key
-                }));
-                g.sent_chunks.extend(seen);
+                }
+                g.sent_chunks.extend(near_keys.chain(far_keys));
+                g.far_cursor -= far.partition_point(|&idx| idx < g.far_cursor);
+                remove_batch(&mut g.chunk_queue, &taken);
+                remove_batch(&mut g.far_queue, &far);
             });
         }
+        phases.lap("lan_chunks_send");
     }
 
     /// ChunkMap.move's view change: the new centre, the chunks that left
@@ -3336,7 +3361,7 @@ impl Hub {
                 far.push((idx, column));
             }
             cursor = (start + looked) % len.max(1);
-            // Removal after sending runs backwards through the queue, even when the scan wrapped.
+            // Keep delivery and batch removal in queue order even when the scan wrapped.
             far.sort_unstable_by_key(|(idx, _)| *idx);
         }
         // `update_chunks` subtracts the batch. Covering the near columns keeps that from going
@@ -4225,7 +4250,7 @@ impl Hub {
     /// since (`ServerRecipeBook.addRecipes`), once the player's first tick
     /// has sent their advancements.
     pub fn flush_progress(&mut self, conn: u32) {
-        if let Some(i) = self.guests.iter().position(|g| g.conn == conn)
+        if let Some(i) = self.guests.connection_index(conn)
             && self.guests[i].sent_health.is_some()
         {
             self.flush_advancements(i, true);
@@ -4344,7 +4369,7 @@ impl Hub {
             {
                 break;
             }
-            let Some(entry) = self.guests.update(i, |g| g.inbox.pop_front()) else {
+            let Some(entry) = self.guests.inbox_mut(i).and_then(|inbox| inbox.pop_front()) else {
                 break;
             };
             let packet = match entry {
@@ -4684,13 +4709,13 @@ impl Hub {
                 // bow's arrow, a trident, a spear) and a stab use the player's
                 // position and known movement now (#8423): shot after the move, an
                 // arrow left the position of the tick after the release, a tick
-                // ahead of the camera's instead of a tick behind it. A STAB (8) does
+                // ahead of the camera's instead of a tick behind it. A STAB (9) does
                 // not hold the move: held a tick, the jump the move carries
                 // (handlePlayerPositionChange's jumpFromGround) ran a tick after the
                 // Lunge's impulse, and the server took two moves in the next tick
                 // (lunge_motion, every jump phase).
                 S::PlayerAction(p) => {
-                    let stab = p.action == 8;
+                    let stab = p.action == 9;
                     events.push(HostEvent::Packet(conn, Box::new(S::PlayerAction(p))));
                     *held = !stab && self.move_queued(i);
                 }
@@ -4743,7 +4768,7 @@ impl Hub {
     /// only a tick with no move of either zeroes the known movement. A guest that left
     /// mid-drain has nothing to reset.
     pub fn client_tick_end(&mut self, conn: u32) {
-        let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+        let Some(i) = self.guests.connection_index(conn) else {
             return;
         };
         self.guests.update(i, |g| {

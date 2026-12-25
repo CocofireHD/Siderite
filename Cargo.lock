@@ -954,6 +954,7 @@ dependencies = [
  "rand_core 0.6.4",
  "rustc_version",
  "subtle",
+ "zeroize",
 ]
 
 [[package]]
@@ -1637,6 +1638,19 @@ dependencies = [
 ]
 
 [[package]]
+name = "horizon-antidupe"
+version = "0.1.3"
+dependencies = [
+ "crc32fast",
+ "horizon-core",
+ "log",
+ "serde",
+ "sha2",
+ "tempfile",
+ "toml",
+]
+
+[[package]]
 name = "horizon-assets"
 version = "0.1.3"
 dependencies = [
@@ -1692,6 +1706,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-chat-filter",
@@ -1807,6 +1822,7 @@ dependencies = [
  "gilrs",
  "glam",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-assets",
  "horizon-bench",
  "horizon-client-core",
@@ -2145,6 +2161,7 @@ dependencies = [
 name = "horizon-mod-host"
 version = "0.1.3"
 dependencies = [
+ "horizon-antidupe",
  "horizon-client",
  "horizon-engine-slots",
  "horizon-guest-stack",
@@ -2158,6 +2175,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "siderite-plugin-sdk",
 ]
 
 [[package]]
@@ -2397,8 +2415,11 @@ name = "horizon-protocol"
 version = "0.1.3"
 dependencies = [
  "aes",
+ "curve25519-dalek",
  "flate2",
  "getrandom 0.3.4",
+ "hkdf",
+ "hmac 0.12.1",
  "horizon-core",
  "horizon-mod-runtime",
  "horizon-threads",
@@ -2472,6 +2493,7 @@ version = "0.1.3"
 dependencies = [
  "dunce",
  "horizon-anticheat",
+ "horizon-antidupe",
  "horizon-chat-filter",
  "horizon-core",
  "horizon-platform",
@@ -2564,6 +2586,7 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+ "tempfile",
  "xxhash-rust",
 ]
 
@@ -4802,6 +4825,17 @@ name = "shlex"
 version = "2.0.1"
 source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "f8fadd59c855ef2080decdef8ff161eb6661b86933c9d82e5ba29dc602a55aba"
+
+[[package]]
+name = "siderite-plugin-sdk"
+version = "0.1.0"
+dependencies = [
+ "horizon-mod-vocab",
+ "log",
+ "serde",
+ "tempfile",
+ "toml",
+]
 
 [[package]]
 name = "simd-adler32"

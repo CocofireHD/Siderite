@@ -46,7 +46,7 @@ impl Hub {
                 pass.movement_held = held.movement_held;
                 self.deferred_payloads.remove(&Some(conn));
             }
-            let Some(i) = self.guests.iter().position(|g| g.conn == conn) else {
+            let Some(i) = self.guests.connection_index(conn) else {
                 pass.next += 1;
                 pass.started = false;
                 pass.movement_held = false;

@@ -701,6 +701,7 @@ impl FixedStep {
     pub fn tick_samples_taken(&self) -> u64 {
         self.tick_count as u64
     }
+
     /// `getTickTimesNanos`: the last 100 ticks' durations in nanoseconds, the tick numbered
     /// `n` at index `n % 100` (0 where none was recorded yet).
     pub fn tick_times(&self) -> Vec<u64> {

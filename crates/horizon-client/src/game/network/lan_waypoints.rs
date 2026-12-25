@@ -137,7 +137,14 @@ impl Game<'_> {
                 .filter_map(|(_, p)| Some((p.uuid, p.conn?)))
                 .collect();
             let manager = host.waypoints.entry(level.clone()).or_default();
-            out.extend(manager.tick_level(&here, &away, &respawned, locator_bar));
+            let packets = horizon_client::spans::time("lan_waypoint_rows", || {
+                manager.tick_level(&here, &away, &respawned, locator_bar)
+            });
+            if out.is_empty() {
+                out = packets;
+            } else {
+                out.extend(packets);
+            }
             // Nobody left in the level: nothing to remember there.
             if here.is_empty() {
                 host.waypoints.remove(&level);

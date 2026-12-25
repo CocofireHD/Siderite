@@ -1,10 +1,29 @@
 use super::*;
 use crate::{
     chunk::BlockEntityInfo,
-    item::Component,
+    item::{Component, component},
     packets::{recipes::RecipeBookSeenRecipe, round_trip},
     text::literal,
 };
+
+#[test]
+fn a_sound_26_4_dropped_is_written_as_the_silent_location_inline() {
+    use crate::adapter::{ServerVersion, ids};
+    // 1.20.2's registry id 853 is minecraft:intentionally_empty, which 26.4 removed.
+    let mut old = Writer::new();
+    old.varint(853 + 1);
+    let sound = {
+        let _up = ids::renumbering(ServerVersion::V1_20_2.ids().unwrap(), ids::Way::Up);
+        SoundHolder::read(&mut Reader::new(&old.data)).unwrap()
+    };
+    let mut w = Writer::new();
+    SoundHolder::write(&sound, &mut w);
+    let mut expected = Writer::new();
+    expected.varint(0);
+    expected.string("minecraft:intentionally_empty");
+    expected.bool(false);
+    assert_eq!(w.data, expected.data);
+}
 
 #[test]
 fn a_command_tree_with_a_cycle_is_refused() {
@@ -105,10 +124,30 @@ fn vec_delta_quantizes_the_base_like_math_round() {
 #[test]
 fn merchant_cost_predicate_is_a_typed_list_without_patch_counts() {
     // ItemCost.STREAM_CODEC: item=7, count=1, one typed component,
-    // potion_contents=53, potion present (water=0), no color/effects/name.
+    // potion_contents=54, potion present (water=0), no color/effects/name.
     // Result: count=1, item=8, empty component patch. Secondary cost:
     // item=9, count=2, empty predicate, followed by the offer fields.
-    let mut bytes = vec![1, 7, 1, 1, 53, 1, 0, 0, 0, 0, 1, 8, 0, 0, 1, 9, 2, 0, 0];
+    let mut bytes = vec![
+        1,
+        7,
+        1,
+        1,
+        component::POTION_CONTENTS as u8,
+        1,
+        0,
+        0,
+        0,
+        0,
+        1,
+        8,
+        0,
+        0,
+        1,
+        9,
+        2,
+        0,
+        0,
+    ];
     bytes.extend_from_slice(&[0; 4]); // uses
     bytes.extend_from_slice(&2i32.to_be_bytes()); // max uses
     bytes.extend_from_slice(&[0; 16]); // xp, special price, multiplier, demand
@@ -118,7 +157,7 @@ fn merchant_cost_predicate_is_a_typed_list_without_patch_counts() {
     assert_eq!(
         offers[0].cost_a.components,
         vec![(
-            53,
+            component::POTION_CONTENTS,
             Component::Potion {
                 potion: Some(0),
                 color: None,
@@ -176,8 +215,9 @@ fn serverbound_abilities_carry_only_flying() {
 
 #[test]
 fn world_options_packets_match_vanilla_stream_codecs() {
-    // mcsrc.dev 26.3: difficulty is a VarInt, locking is a Boolean,
-    // rule entries are ResourceKey identifiers followed by UTF-8 values.
+    // 26.4.1: difficulty is a VarInt, locking is a Boolean. A clientbound rule entry is a ResourceKey
+    // identifier and a value; a serverbound one is the rule's `minecraft:game_rule` registry id (keep_inventory
+    // is 18 in the 26.4.1 registries report) and a value of at most 64 characters.
     let difficulty = Serverbound::ChangeDifficulty(ChangeDifficultyRequest { difficulty: 3 });
     assert_eq!(&difficulty.encode()[1..], &[3]);
     round_trip(difficulty, Serverbound::encode, Serverbound::decode);
@@ -189,13 +229,34 @@ fn world_options_packets_match_vanilla_stream_codecs() {
         name: "minecraft:keep_inventory".into(),
         value: "true".into(),
     };
+    let set_payload = b"\x01\x12\x04true";
     let set = Serverbound::SetGameRule(SetGameRule {
-        entries: vec![entry.clone()],
+        entries: vec![SetGameRuleEntry {
+            name: entry.name.clone(),
+            value: entry.value.clone(),
+        }],
     });
-    assert_eq!(&set.encode()[1..], payload);
+    assert_eq!(&set.encode()[1..], set_payload);
     assert_eq!(
-        Serverbound::decode(crate::ids::play::serverbound::SET_GAME_RULE, payload).unwrap(),
+        Serverbound::decode(crate::ids::play::serverbound::SET_GAME_RULE, set_payload).unwrap(),
         set
+    );
+    // A rule outside the vanilla registry follows the id one past it with its identifier.
+    let modded = Serverbound::SetGameRule(SetGameRule {
+        entries: vec![SetGameRuleEntry {
+            name: "mymod:rule".into(),
+            value: "1".into(),
+        }],
+    });
+    assert_eq!(&modded.encode()[1..], b"\x01\x3b\x0amymod:rule\x011");
+    round_trip(modded, Serverbound::encode, Serverbound::decode);
+    // An id past the escape is no rule.
+    assert!(
+        Serverbound::decode(
+            crate::ids::play::serverbound::SET_GAME_RULE,
+            b"\x01\x3c\x04true"
+        )
+        .is_err()
     );
     let values = Clientbound::GameRuleValues(GameRuleValues {
         entries: vec![entry],
@@ -208,7 +269,7 @@ fn world_options_packets_match_vanilla_stream_codecs() {
     assert!(
         Serverbound::decode(
             crate::ids::play::serverbound::SET_GAME_RULE,
-            &payload[..payload.len() - 1]
+            &set_payload[..set_payload.len() - 1]
         )
         .is_err()
     );
@@ -299,10 +360,8 @@ fn spawn() -> SpawnInfo {
     SpawnInfo {
         dimension_type: 0,
         dimension: "minecraft:overworld".into(),
-        seed: -123,
         game_type: 0,
         previous_game_type: None,
-        debug: false,
         flat: false,
         last_death: Some(GlobalPos {
             dimension: "minecraft:the_nether".into(),
@@ -323,7 +382,7 @@ fn tracked_waypoint_bytes() {
         color: Some(0xFFFF_5555_u32 as i32),
         target: WaypointTarget::Block([1, -2, 300]),
     });
-    let mut expected = vec![141, 1, 0, 1];
+    let mut expected = vec![142, 1, 0, 1];
     expected.extend(1..=16u8);
     expected.push(17);
     expected.extend(b"minecraft:default");
@@ -331,7 +390,7 @@ fn tracked_waypoint_bytes() {
         1, 0xFF, 0x55, 0x55, 1, 1, 0xFE, 0xFF, 0xFF, 0xFF, 0x0F, 0xAC, 0x02,
     ]);
     assert_eq!(track.encode(), expected);
-    assert_eq!(Clientbound::decode(141, &expected[2..]).unwrap(), track);
+    assert_eq!(Clientbound::decode(142, &expected[2..]).unwrap(), track);
     for target in [
         WaypointTarget::Empty,
         WaypointTarget::Chunk([-3, 4]),
@@ -345,7 +404,7 @@ fn tracked_waypoint_bytes() {
             target,
         });
         let bytes = packet.encode();
-        assert_eq!(Clientbound::decode(141, &bytes[2..]).unwrap(), packet);
+        assert_eq!(Clientbound::decode(142, &bytes[2..]).unwrap(), packet);
     }
 }
 
@@ -448,9 +507,10 @@ fn clientbound_round_trips() {
         }),
         Clientbound::EntityPositionSync(EntityPositionSync {
             id: 1,
-            path: PositionPath::Stepped(vec![([1.0, 2.0, 3.0], 0), ([1.5, 2.0, 3.0], 2)]),
+            path: PositionPath::Stepped(vec![([1.0, 2.0, 3.0], 0), ([1.5, 2.0, 3.0], 2)], true),
             yaw: 1.0,
             pitch: 2.0,
+            head_yaw: 1.0,
             on_ground: true,
         }),
         Clientbound::ChunksBiomes(ChunksBiomes {
@@ -514,7 +574,10 @@ fn clientbound_round_trips() {
         })),
         Clientbound::MoveEntityPosRot(MoveEntityPosRot(MoveEntity {
             id: 3,
-            delta: Some(VecDelta::Stepped(vec![([1, 2, 3], 1), ([0, 0, 1], 2)])),
+            delta: Some(VecDelta::Stepped(
+                vec![([1, 2, 3], 1), ([0, 0, 1], 2)],
+                true,
+            )),
             rotation: Some((10, -10)),
             on_ground: false,
         })),
@@ -633,16 +696,14 @@ fn clientbound_round_trips() {
             center: [1.0, 2.0, 3.0],
             radius: 4.0,
             block_count: 12,
-            knockback: Some([0.5, 0.1, 0.0]),
-            particle: Particle { id: 29, data: None },
-            sound: (-1, Some(("minecraft:entity.generic.explode".into(), None))),
+            particle: Some(Particle { id: 29, data: None }),
+            sound: Some((-1, Some(("minecraft:entity.generic.explode".into(), None)))),
             block_particles: vec![ExplosionParticle {
                 particle: Particle { id: 69, data: None },
                 scaling: 0.5,
                 speed: 1.0,
                 weight: 1,
             }],
-            play_sound: true,
         }),
         Clientbound::ProjectilePower(ProjectilePower { id: 4, power: 0.1 }),
         Clientbound::SetEquipment(SetEquipment {
@@ -994,6 +1055,22 @@ fn change_game_mode_uses_the_game_type_varint() {
 }
 
 #[test]
+fn stepped_moves_put_the_immediate_flag_before_the_delta_steps() {
+    let body = [7, 3, 1, 2, 0, 4, 0xff, 0xfe, 0, 6];
+    let packet = Clientbound::decode(crate::ids::play::clientbound::MOVE_ENTITY_POS, &body).unwrap();
+    assert_eq!(
+        packet,
+        Clientbound::MoveEntityPos(MoveEntityPos(MoveEntity {
+            id: 7,
+            delta: Some(VecDelta::Stepped(vec![([4, -2, 6], 2)], true)),
+            rotation: None,
+            on_ground: true,
+        }))
+    );
+    assert_eq!(packet.encode()[1..], body);
+}
+
+#[test]
 fn move_entity_deltas_decode_like_vec_delta_codec() {
     let base = [10.0, 64.0, -3.5];
     assert_eq!(
@@ -1006,7 +1083,7 @@ fn move_entity_deltas_decode_like_vec_delta_codec() {
         [0.123_456_789, 1.0, 2.0]
     );
     assert_eq!(
-        VecDelta::Stepped(vec![([4096, 0, 0], 1), ([4096, 0, 0], 2)]).end(base),
+        VecDelta::Stepped(vec![([4096, 0, 0], 1), ([4096, 0, 0], 2)], true).end(base),
         [12.0, 64.0, -3.5]
     );
 }
@@ -1112,7 +1189,7 @@ fn chunks_biomes_wire_and_biomes() {
         ),
     ];
     let data = ChunkBiomeData::from_biomes([4, 4], &sections);
-    assert_eq!(data.biomes(2, 6).unwrap(), sections);
+    assert_eq!(data.noise_biomes(2, 6).unwrap(), sections);
 }
 
 /// ClientboundSetCameraPacket: one VarInt, the camera entity's id.
@@ -1163,16 +1240,16 @@ fn update_attributes_encode_like_vanilla() {
         }],
     });
     let body = p.encode();
-    // The packet id (134) is a two-byte VarInt.
-    let mut expected = vec![134, 1, 5, 1, 1];
+    // The packet id (135) is a two-byte VarInt.
+    let mut expected = vec![135, 1, 5, 1, 1];
     expected.extend(0.0f64.to_be_bytes());
     expected.extend([1, 22]);
     expected.extend(b"minecraft:armor.helmet");
     expected.extend(3.0f64.to_be_bytes());
     expected.push(0);
     assert_eq!(body, expected);
-    assert_eq!(crate::ids::play::clientbound::UPDATE_ATTRIBUTES, 134);
-    assert_eq!(Clientbound::decode(134, &body[2..]).unwrap(), p);
+    assert_eq!(crate::ids::play::clientbound::UPDATE_ATTRIBUTES, 135);
+    assert_eq!(Clientbound::decode(135, &body[2..]).unwrap(), p);
 }
 
 #[test]
@@ -1256,9 +1333,9 @@ fn boss_event_round_trips() {
         },
     });
     let body = add.encode();
-    // Packet id 9, then the uuid, operation 0, and the property byte
+    // Packet id 10, then the uuid, operation 0, and the property byte
     // (darken 1, fog 4).
-    assert_eq!(body[0], 9);
+    assert_eq!(body[0], 10);
     assert_eq!(*body.last().unwrap(), 5);
     round_trip(add, Clientbound::encode, Clientbound::decode);
     round_trip(
@@ -1583,5 +1660,30 @@ fn disguised_chat_roundtrips_inline_chat_type() {
         Clientbound::DisguisedChat(packet),
         Clientbound::encode,
         Clientbound::decode,
+    );
+}
+
+/// `GAME_RULES` is the wire id order of the `minecraft:game_rule` registry: a rule vanilla adds or moves
+/// shifts every id after it and the escape id, so the list is compared with the prepared 26.4.1 report.
+#[test]
+#[ignore = "daily"]
+fn game_rules_follow_the_prepared_registry_in_order() {
+    let resources = std::env::var_os("HORIZON_TEST_RESOURCES")
+        .map(std::path::PathBuf::from)
+        .unwrap_or_else(|| {
+            std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("../../.local/horizon-client/26.4.1")
+        });
+    let report = crate::registry::Builtin::find(&resources)
+        .unwrap_or_else(|| panic!("no registries.json under {}", resources.display()));
+    let builtin = crate::registry::Builtin::load(&report).unwrap();
+    let rules = builtin.get("minecraft:game_rule").unwrap();
+    for (id, name) in GAME_RULES.iter().enumerate() {
+        assert_eq!(rules.name(id as i32), Some(*name), "game rule id {id}");
+    }
+    assert_eq!(
+        rules.name(GAME_RULES.len() as i32),
+        None,
+        "the registry has more rules than GAME_RULES"
     );
 }

@@ -1036,7 +1036,7 @@ impl LevelAccess for GameLevel<'_> {
         let players = || {
             self.player_box
                 .iter()
-                .chain(&self.guest_boxes)
+                .chain(self.guest_boxes.iter())
                 .filter(|b| hit(b))
                 .count()
         };

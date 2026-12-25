@@ -11,21 +11,37 @@ use horizon_protocol::packets::play::{Clientbound, GameEvent};
 const PUFFER_FISH_STING: u8 = 9;
 
 impl Game<'_> {
+    #[cfg(test)]
+    pub(in crate::game) fn touch_pufferfish(&mut self) {
+        self.touch_pufferfish_indexed(&mut None);
+    }
+
     /// `Pufferfish.playerTouch`: accepted player damage, the sting game event, then poison with
     /// this fish as source.
-    pub(in crate::game) fn touch_pufferfish(&mut self) {
+    pub(in crate::game) fn touch_pufferfish_indexed(
+        &mut self,
+        cache: &mut Option<(horizon_client::join_seq::ListStamp, Vec<usize>)>,
+    ) {
         if self.remote.is_some() || self.spectator() {
             return;
         }
         let Some(player) = self.player.as_ref().filter(|p| !p.health.dead_or_dying()) else {
             return;
         };
-        let mut fish = self
-            .mobs
-            .iter()
-            .filter(|m| m.species() == Species::Pufferfish && m.alive() && m.extra.size > 0)
-            .peekable();
-        if fish.peek().is_none() {
+        // Guest turns share the level's fish in join order. Even an in-place
+        // change to a puff state invalidates the stamp. Damage, vehicle
+        // bounds and team rules are always evaluated against live state.
+        let stamp = self.mobs.stamp();
+        let refresh = cache.as_ref().is_none_or(|(seen, _)| *seen != stamp);
+        let (seen, fish) = cache.get_or_insert_with(|| (stamp, Vec::new()));
+        if refresh {
+            *seen = stamp;
+            fish.clear();
+            fish.extend(self.mobs.iter().enumerate().filter_map(|(i, m)| {
+                (m.species() == Species::Pufferfish && m.alive() && m.extra.size > 0).then_some(i)
+            }));
+        }
+        if fish.is_empty() {
             return;
         }
         let own = player.bounds();
@@ -41,6 +57,8 @@ impl Game<'_> {
             |b| own.union_bounds(b).inflate(Vec3::new(1.0, 0.0, 1.0)),
         );
         let touching: Vec<_> = fish
+            .iter()
+            .map(|&i| &self.mobs[i])
             .filter(|m| {
                 query.intersects(m.bounds())
                     && teams_allow_damage(self.mob_team_of(m), self.player_team())

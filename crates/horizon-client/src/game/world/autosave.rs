@@ -44,7 +44,19 @@ impl Game<'_> {
                 self.native_player_save_to_file(player.uuid, &player.name, &directory);
             }
         }
-        self.player_autosaves.writes_finished()
+        let finished = self.player_autosaves.writes_finished()?;
+        if finished && self.submitted_provenance_saves != 0 {
+            let count = std::mem::take(&mut self.submitted_provenance_saves);
+            self.publish_provenance_census(
+                horizon_core::provenance::Pass::Save,
+                &self.pending_provenance_saves[..count],
+            );
+            self.pending_provenance_saves.drain(..count);
+            if let Some(sink) = self.lan.as_ref().and_then(|host| host.hub.provenance()) {
+                sink.flush(horizon_core::provenance::Flush::Save);
+            }
+        }
+        Ok(finished)
     }
 
     pub(super) fn save_game_metadata(&mut self) -> Result<()> {
@@ -105,7 +117,14 @@ impl Game<'_> {
         {
             // The vehicle tree goes into a player's file when they leave
             // (`take_parent_vehicle`); here it stays in the chunk saves.
-            host.hub.guests.update_all(|g| {
+            use horizon_core::provenance::{Pass, Place};
+            let tick = host.hub.ticks;
+            let max_stack = |stack: &ItemStack| stack.max_stack_size(world_items!(self));
+            let (guests, mut provenance) = host.hub.provenance_parts();
+            // With provenance the files are written to the disk all at once below, and each seal
+            // observed once its file is there: the same view, in the same tick.
+            let mut sealed = Vec::new();
+            guests.update_all(|g| {
                 if g.placed {
                     // Read-only fixture input, correlated with the real save receipt.
                     // Keep this identical on the untouched/fixed selector builds.
@@ -115,28 +134,39 @@ impl Game<'_> {
                             serde_json::json!({"conn":g.conn,"name":g.name,
                                 "uuid":horizon_protocol::crypto::uuid_string(g.uuid),
                                 "game_time":self.world.game_time,
-                                "progress":g.advancements.to_json(&self.adv.tree, horizon_world::DATA_VERSION)})
+                                "progress":g.advancements.to_json(&self.adv.tree, horizon_world::WORLD_DATA_VERSION)})
                         );
                     }
-                    self.player_autosaves.enqueue(g, &self.world_root);
+                    if let Some(provenance) = provenance.as_deref_mut() {
+                        let mut view = provenance.census_view(&max_stack);
+                        view.player(g, true, false);
+                        view.saved_vehicle(g);
+                        sealed.push((g.conn, view.finish()));
+                    } else {
+                        self.player_autosaves.enqueue(g, &self.world_root);
+                    }
                 }
             });
+            if let Some(provenance) = provenance {
+                let players: Vec<_> = (sealed.into_iter())
+                    .filter_map(|(conn, held)| {
+                        guests.iter().find(|g| g.conn == conn).map(|g| (g, held))
+                    })
+                    .collect();
+                self.player_autosaves.save_disk_sealed(
+                    players,
+                    &self.world_root,
+                    |player, held| {
+                        provenance.census(tick, Pass::Save, Place::Player(player.uuid), &held)
+                    },
+                );
+            }
         }
         if self.options.execution_role == execution_role::ExecutionRole::DedicatedServer
             && let Some(host) = self.lan.as_ref()
         {
             self.save_connected_guest_statistics(host);
-            for guest in host.hub.guests.iter() {
-                if host
-                    .owner
-                    .as_ref()
-                    .is_some_and(|owner| owner.uuid == guest.uuid)
-                    || !host.play.contains_key(&guest.conn)
-                {
-                    continue;
-                }
-                self.save_guest_advancements(host, guest);
-            }
+            self.save_connected_guest_advancements(host);
         }
         self.save_world_state();
         self.message = Some(("Saved the game".into(), Instant::now()));
@@ -157,10 +187,14 @@ impl Game<'_> {
         if dedicated {
             dedicated::events::record_server("saving", serde_json::json!({}));
         }
-        self.save_level(wait)?;
-        self.save_parked_levels(wait)?;
+        // The chunk bytes are written first, as vanilla does. Keep their ledger seals pending
+        // until save_game_metadata has durably written the matching player files, so a crash in
+        // between cannot make an older player file look authoritative without an alert.
+        self.save_level_pass(wait, wait, None, false)?;
+        self.save_parked_levels(wait, false)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(wait);
+        self.submitted_provenance_saves = self.pending_provenance_saves.len();
+        self.finish_player_autosaves(wait)?;
         self.native_world_saved(wait);
         if dedicated {
             dedicated::events::record_server("saved", serde_json::json!({}));
@@ -168,7 +202,7 @@ impl Game<'_> {
         Ok(())
     }
 
-    /// One bounded pass of the autosave: [`AUTOSAVE_PASS_CHUNKS`] modified
+    /// One bounded pass of the autosave: up to [`AUTOSAVE_PASS_CHUNKS`] modified
     /// chunks a tick, the drain running on the ticks that follow while
     /// `ticks_until_autosave` stays at zero. The drain's last pass sweeps every
     /// resident chunk's entities and then takes the parked levels, the
@@ -186,12 +220,22 @@ impl Game<'_> {
         if first && self.is_dedicated_server() {
             dedicated::events::record_server("saving", serde_json::json!({}));
         }
-        if self.save_level_capped(AUTOSAVE_PASS_CHUNKS)? {
+        let dirty = self.world.modified.len();
+        let growth = if first {
+            0
+        } else {
+            dirty.saturating_sub(self.autosave_remaining)
+        };
+        let cap = autosave_batch_limit(self.save.active_chunk_writes(), growth);
+        let more = self.save_level_capped(cap)?;
+        self.autosave_remaining = self.world.modified.len();
+        if more {
             return Ok(false);
         }
-        self.save_parked_levels(false)?;
+        self.save_parked_levels(false, false)?;
         self.save_game_metadata()?;
-        let _ = self.finish_player_autosaves(false);
+        self.submitted_provenance_saves = self.pending_provenance_saves.len();
+        self.finish_player_autosaves(false)?;
         self.native_world_saved(false);
         if self.is_dedicated_server() {
             dedicated::events::record_server("saved", serde_json::json!({}));
@@ -200,11 +244,38 @@ impl Game<'_> {
     }
 }
 
-/// How many modified chunks one autosave pass hands to the region writer. A
-/// hundred players exploring leave tens of thousands modified: at this cap the
-/// first pass holds its tick for tens of milliseconds and the drain finishes
-/// over the next ticks, while the uncapped save held one for the whole set.
+/// Hard ceiling for a pass even when more chunks change than can be written.
 const AUTOSAVE_PASS_CHUNKS: usize = 2048;
+
+/// Leave a quarter of the queue for unloads. A batch that fills it blocks
+/// the next ordinary save on the writer. On a busy world, also cover the
+/// new dirt since the last pass so this drain can still reach the player
+/// and entity sweep while players are exploring.
+fn autosave_batch_limit(queued: usize, growth: usize) -> usize {
+    let capacity = horizon_client::save::MAX_ASYNC_CHUNK_WRITES;
+    let reserve = capacity / 4;
+    capacity
+        .saturating_sub(reserve)
+        .saturating_sub(queued)
+        .max(growth.saturating_add(reserve))
+        .min(AUTOSAVE_PASS_CHUNKS)
+}
+
+#[test]
+fn autosave_drain_keeps_space_for_unloads_and_finishes_under_sustained_edits() {
+    let capacity = horizon_client::save::MAX_ASYNC_CHUNK_WRITES;
+    assert!(autosave_batch_limit(60, 0) + 60 < capacity);
+    let mut dirty = 8000usize;
+    for _ in 0..100 {
+        let cap = autosave_batch_limit(80, 600);
+        dirty = (dirty + 600).saturating_sub(cap);
+        if dirty == 0 {
+            break;
+        }
+    }
+    assert_eq!(dirty, 0);
+    assert_eq!(autosave_batch_limit(0, usize::MAX), AUTOSAVE_PASS_CHUNKS);
+}
 
 impl Game<'_> {
     pub(super) fn admit_level_save(&self) -> Result<()> {

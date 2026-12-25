@@ -45,6 +45,12 @@ impl Game<'_> {
             .filter(|g| host.hub.here(g))
             .map(|g| g.conn)
             .collect();
+        // The entity snapshot is unchanged until the tracking pass after
+        // tick_guests. Live guest positions are checked separately.
+        let replay_grid = (host.hub.recording() && conns.len() >= 32).then(|| {
+            crate::game::prediction::ReplayGrid::new(host.states.as_slice())
+                .with_players(&host.hub.guests, host.hub.guests.horizontal_stamp())
+        });
         // The players' pickups ask which columns items reach before
         // scanning every item: most players stand on none.
         self.pickup_columns = Some(Default::default());
@@ -52,11 +58,12 @@ impl Game<'_> {
         if host.play.values().any(|p| p.hook.is_some()) {
             self.refresh_hook_targets();
         }
+        let mut pufferfish = None;
         for conn in conns {
             let Some(host) = self.lan.as_mut() else {
                 return;
             };
-            let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+            let Some(gi) = host.hub.guests.connection_index(conn) else {
                 continue;
             };
             // ServerGamePacketListenerImpl.tick: the chat and command throttlers
@@ -131,6 +138,7 @@ impl Game<'_> {
                 );
                 continue;
             }
+            self.guest_return_retained_inputs(gi);
             // ServerPlayerGameMode.tick: `gameTicks` counts on, then a delayed destroy, while one
             // stands, runs in place of the dig's branch for the whole tick (its `else if`): the
             // dig sends no level event 2019 or 2020 and no crack stage.
@@ -248,7 +256,7 @@ impl Game<'_> {
                 recorded,
                 ran: false,
             }));
-            self.guest_server_tick(conn);
+            self.guest_server_tick_indexed(conn, replay_grid.as_ref(), &mut pufferfish);
             let super::guest_body::MergedTail { mut recorded, ran } =
                 super::guest_body::MERGED_TAIL.take().unwrap_or_default();
             if !ran {

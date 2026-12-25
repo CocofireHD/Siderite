@@ -185,8 +185,23 @@ fn timing(view: &crate::view::View<'_>, side: Side) -> Option<TimingRow> {
             rate
         })
     };
+    // Sampled health and the retained worst ticks can both miss overruns.
+    // Only a complete server histogram with this exact edge can count them.
+    let over_50ms = summary.histogram.as_ref().and_then(|h| {
+        if side != Side::Server
+            || h.counts.len() != h.edges_ms.len() + 1
+            || h.counts.iter().copied().try_fold(0_u64, u64::checked_add) != Some(timing.count)
+            || h.edges_ms.iter().any(|e| !e.is_finite())
+            || h.edges_ms.windows(2).any(|pair| pair[0] >= pair[1])
+        {
+            return None;
+        }
+        let edge = h.edges_ms.iter().position(|&e| e == 50.0)?;
+        Some(h.counts[edge + 1..].iter().sum())
+    });
     Some(TimingRow {
         count: timing.count,
+        over_50ms,
         slowest_1pct_ms: num(timing.slowest_1pct_ms),
         slowest_01pct_ms: num(timing.slowest_01pct_ms),
         low_1pct: rate(timing.slowest_1pct_ms),

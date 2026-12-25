@@ -1,0 +1,11 @@
+api = 1
+id = "myplugin"
+version = "1.0.0"
+
+[[commands]]
+name = "myplugin"
+action.reply = "Hello {player}! The myplugin command is working."
+
+[[events]]
+on = "join"
+action.reply = "Welcome, {player}! Try /myplugin."

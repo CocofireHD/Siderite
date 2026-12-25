@@ -19,7 +19,7 @@ use crate::raw_payloads::{Side, Transport};
 use horizon_protocol::{
     PROTOCOL_VERSION,
     connection::{ConnWriter, Connection, Counters},
-    crypto::{offline_uuid, server_hash, uuid_string},
+    crypto::{OPTION_COMPRESSION, offline_uuid, uuid_string},
     packets::{
         Empty,
         configuration::{self as cfg, ClientInformation, KnownPack},
@@ -322,7 +322,7 @@ pub struct PlayerSender {
     /// The host and port the client typed in its handshake ([`typed_address`]), None for a
     /// connection that sent none.
     pub connect: Option<(Arc<str>, u16)>,
-    /// The older release the client is on, `None` for 26.3 (`Connection::older_client`).
+    /// The older release the client is on, `None` for the pinned one (`Connection::older_client`).
     pub older_client: Option<horizon_protocol::adapter::ServerVersion>,
 }
 #[derive(Clone)]
@@ -937,7 +937,7 @@ fn typed_address(intention: &handshake::Intention, memory: bool) -> Option<(Arc<
 }
 
 /// The older release a client's handshake states, when this server lets it join
-/// (`horizon-accept-older-clients`): 26.2 down to 1.20.5. The client-direction adapter
+/// (`horizon-accept-older-clients`): 26.4 down to 1.20.5. The client-direction adapter
 /// also knows older releases whose server-direction layouts are not implemented.
 fn older_client(
     shared: &Shared,
@@ -946,7 +946,7 @@ fn older_client(
     use horizon_protocol::adapter::ServerVersion;
     let version = ServerVersion::from_protocol(protocol)?;
     (shared.config.accept_older_clients
-        && version.at_most(ServerVersion::V26_2)
+        && version.at_most(ServerVersion::V26_4)
         && !version.at_most(ServerVersion::V1_20_3))
     .then_some(version)
 }
@@ -1077,36 +1077,21 @@ fn authenticate(
     user: &str,
 ) -> Result<Result<(u128, Vec<login::Property>), String>, String> {
     let e = |e: horizon_protocol::Error| e.to_string();
-    let mut challenge = [0u8; 4];
-    horizon_protocol::crypto::random_bytes(&mut challenge).map_err(e)?;
-    c.send(
-        &login::Clientbound::Hello(login::Hello {
-            server_id: String::new(),
-            public_key: online.public_der.clone(),
-            challenge: challenge.to_vec(),
-            should_authenticate: true,
-        })
-        .encode(),
-    )
-    .map_err(e)?;
-    let (id, payload) = c.recv().map_err(e)?;
-    let key = match login::Serverbound::decode(id, &payload).map_err(e)? {
-        login::Serverbound::Key(k) => k,
-        _ => return Err("Unexpected packet during login".into()),
+    let (digest, session) = match c.older_client().filter(|v| !v.is_pinned_layout()) {
+        // A client before 26.4 still logs in with RSA, encrypted as soon as its key arrives.
+        Some(version) => (legacy_key_exchange(c, online, version)?, None),
+        None => {
+            let session = horizon_protocol::login_server::key_exchange(
+                c,
+                &online.key,
+                &online.public_der,
+                name,
+            )
+            .map_err(|_| "Protocol error".to_owned())?;
+            // ServerboundKeyPacket: the client proved it derived the same session keys.
+            (session.authentication_digest(), Some(session))
+        }
     };
-    // ServerboundKeyPacket.isChallengeValid and getSecretKey.
-    let protocol_error = || "Protocol error".to_owned();
-    if online.key.decrypt(&key.challenge).ok().as_deref() != Some(&challenge[..]) {
-        return Err(protocol_error());
-    }
-    let secret: [u8; 16] = online
-        .key
-        .decrypt(&key.key)
-        .ok()
-        .and_then(|s| s.try_into().ok())
-        .ok_or_else(protocol_error)?;
-    let digest = server_hash("", &secret, &online.public_der);
-    c.enable_encryption(&secret);
     let thread = format!(
         "User Authenticator #{}",
         AUTHENTICATORS.fetch_add(1, Ordering::Relaxed) + 1
@@ -1117,13 +1102,15 @@ fn authenticate(
         }
     };
     let ip = online.prevent_proxy.then(|| address.ip());
-    match crate::auth::has_joined(name, &digest, ip) {
+    // Vanilla verifies the signature and runs `hasJoinedServer` before sending
+    // `ApplyOptions`: a refused login goes out unencrypted.
+    let profile = match crate::auth::has_joined(name, &digest, ip) {
         Ok(Some(profile)) => {
             log(
                 "INFO",
                 &format!("UUID of player {name} is {}", uuid_string(profile.uuid)),
             );
-            Ok(Ok((profile.uuid, profile.properties)))
+            profile
         }
         Ok(None) => {
             let text = refuse(
@@ -1137,7 +1124,7 @@ fn authenticate(
                 "ERROR",
                 &format!("Username '{name}' tried to join with an invalid session"),
             );
-            Ok(Err(text))
+            return Ok(Err(text));
         }
         Err(_) => {
             let text = refuse(
@@ -1151,9 +1138,59 @@ fn authenticate(
                 "ERROR",
                 "Couldn't verify username because servers are unavailable",
             );
-            Ok(Err(text))
+            return Ok(Err(text));
         }
+    };
+    // The encryption switch is acknowledged before either side uses it.
+    if let Some(session) = &session {
+        horizon_protocol::login_server::apply_encryption(c, session).map_err(e)?;
     }
+    Ok(Ok((profile.uuid, profile.properties)))
+}
+
+/// The login an older client (accept-older-clients) knows, ServerLoginPacketListenerImpl.handleKey before
+/// 26.4: an RSA public key and a challenge, the client's encrypted secret back, and the connection encrypted
+/// with that secret at once. The session service's server hash.
+fn legacy_key_exchange(
+    c: &mut Connection,
+    online: &super::OnlineMode,
+    version: horizon_protocol::adapter::ServerVersion,
+) -> Result<String, String> {
+    use horizon_protocol::{adapter::ServerVersion, buf::Writer, crypto::server_hash};
+    let e = |e: horizon_protocol::Error| e.to_string();
+    let protocol_error = || "Protocol error".to_owned();
+    let (key, public_der) = online.legacy_key().ok_or_else(protocol_error)?;
+    let mut challenge = [0u8; 4];
+    horizon_protocol::crypto::random_bytes(&mut challenge).map_err(e)?;
+    // ClientboundHelloPacket; 1.20.5 added whether the client authenticates.
+    let mut w = Writer::new();
+    w.varint(horizon_protocol::ids::login::clientbound::KEY);
+    w.string("");
+    w.byte_array(public_der);
+    w.byte_array(&challenge);
+    if !version.at_most(ServerVersion::V1_20_3) {
+        w.bool(true);
+    }
+    c.send(&w.data).map_err(e)?;
+    let (id, payload) = c.recv().map_err(e)?;
+    if id != horizon_protocol::ids::login::serverbound::KEY {
+        return Err("Unexpected packet during login".into());
+    }
+    // ServerboundKeyPacket: the encrypted secret, then the encrypted challenge.
+    let mut r = horizon_protocol::buf::Reader::new(&payload);
+    let (secret, answer) = (r.byte_array(256).map_err(e)?, r.byte_array(256).map_err(e)?);
+    // ServerboundKeyPacket.isChallengeValid and getSecretKey.
+    if key.decrypt(&answer).ok().as_deref() != Some(&challenge[..]) {
+        return Err(protocol_error());
+    }
+    let secret: [u8; 16] = key
+        .decrypt(&secret)
+        .ok()
+        .and_then(|s| s.try_into().ok())
+        .ok_or_else(protocol_error)?;
+    let digest = server_hash("", &secret, public_der);
+    c.enable_encryption(&secret);
+    Ok(digest)
 }
 
 /// The profile property limits the login success keeps (`ExtraCodecs.GAME_PROFILE_PROPERTIES`):
@@ -1500,10 +1537,19 @@ fn login_and_configure(
     let e = |e: horizon_protocol::Error| e.to_string();
     // ServerLoginPacketListenerImpl: memory connections are not compressed.
     let threshold = shared.config.compression_threshold;
-    if threshold >= 0 && !c.is_memory() {
-        c.send(&login::Clientbound::Compression(login::Compression { threshold }).encode())
-            .map_err(e)?;
-        c.set_compression(threshold);
+    let compress = threshold >= 0 && !c.is_memory();
+    // A client before 26.4 compresses as soon as it is told the threshold, both ways.
+    let legacy = c.older_client().is_some_and(|v| !v.is_pinned_layout());
+    if compress {
+        // ClientboundSetupCompressionPacket: the threshold is stored now and applied with the login
+        // finished packet's options.
+        c.send(
+            &login::Clientbound::SetupCompression(login::SetupCompression { threshold }).encode(),
+        )
+        .map_err(e)?;
+        if legacy {
+            c.set_compression(threshold);
+        }
     }
     c.send(
         &login::Clientbound::LoginFinished(login::LoginFinished {
@@ -1513,6 +1559,7 @@ fn login_and_configure(
                 properties: properties.clone(),
             },
             session: uuid,
+            options: if compress { OPTION_COMPRESSION } else { 0 },
         })
         .encode(),
     )
@@ -1529,6 +1576,10 @@ fn login_and_configure(
             return Ok(None);
         }
         _ => return Err("unexpected packet during login".into()),
+    }
+    // The acknowledgement itself is uncompressed; from here on both directions are.
+    if compress && !legacy {
+        c.set_compression(threshold);
     }
     c.reader.set_read_timeout(Some(READ_TIMEOUT)).map_err(e)?;
     // Configuration.
@@ -1682,7 +1733,7 @@ fn login_and_configure(
     };
     // An older client's packet ids are translated, not yet what is inside them (#10404): the registry data,
     // tags and play packets would reach it in 26.3's ids and layouts, so it is turned away before them.
-    if let Some(version) = c.older_client()
+    if let Some(version) = c.older_client().filter(|v| !v.is_pinned_layout())
         && !shared.config.older_clients_play
     {
         let text = super::OLDER_CLIENTS_UNFINISHED;
@@ -2398,9 +2449,12 @@ fn play(
         expected,
     };
     let mut session = Box::new(session);
+    // A busy tick can still hold the previous batch's ingress credits. This is
+    // the individual login thread, before adoption by a shared I/O worker. Wait
+    // here for room, keeping the byte limit and the join-before-play ordering.
     if shared
         .events
-        .send(NetEvent::Joined(Box::new(joined)))
+        .send_waiting(NetEvent::Joined(Box::new(joined)))
         .is_err()
     {
         session.left("server closed".to_owned());
@@ -3237,6 +3291,78 @@ mod tests {
         }
     }
 
+    /// A 26.2 client (protocol 776) compresses from `login_compression` (id 3) on and reads
+    /// `login_finished` (id 2) as 26.2 lays it out: the profile and the session id, nothing after
+    /// (`ClientboundLoginFinishedPacket` of 26.2; 26.4 added an options byte and moved compression
+    /// after the acknowledgement).
+    #[test]
+    fn an_older_client_is_compressed_from_setup_on_and_sent_its_own_login_finished() {
+        use std::io::{Read, Write};
+        let lan = crate::lan::Lan::start_with(
+            Arc::new(SyncData::empty()),
+            crate::lan::NetConfig {
+                listen: false,
+                accept_older_clients: true,
+                compression_threshold: 256,
+                ..crate::lan::NetConfig::loopback(0, "Older clients".into(), 8)
+            },
+        )
+        .unwrap();
+        let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
+        let mut client = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+        let (server, peer) = listener.accept().unwrap();
+        let shared = lan.shared.clone();
+        let worker = std::thread::spawn(move || {
+            let c = Connection::from_stream(server).unwrap();
+            let _ = super::serve_connection(c, peer, shared, None);
+        });
+        let frame = |body: Vec<u8>| {
+            let mut w = horizon_protocol::buf::Writer::new();
+            w.varint(body.len() as i32);
+            w.bytes(&body);
+            w.data
+        };
+        let mut handshake = horizon_protocol::buf::Writer::new();
+        handshake.varint(0);
+        handshake.varint(776);
+        handshake.string("127.0.0.1");
+        handshake.u16(25565);
+        handshake.varint(2);
+        let mut hello = horizon_protocol::buf::Writer::new();
+        hello.varint(0);
+        hello.string("Old");
+        hello.uuid(offline_uuid("Old"));
+        client.write_all(&frame(handshake.data)).unwrap();
+        client.write_all(&frame(hello.data)).unwrap();
+        let mut read_frame = || {
+            let mut length = 0usize;
+            for shift in (0..35).step_by(7) {
+                let mut byte = [0u8];
+                client.read_exact(&mut byte).unwrap();
+                length |= usize::from(byte[0] & 0x7f) << shift;
+                if byte[0] & 0x80 == 0 {
+                    break;
+                }
+            }
+            let mut body = vec![0; length];
+            client.read_exact(&mut body).unwrap();
+            body
+        };
+        // Uncompressed: id 3 and the threshold 256 as a VarInt.
+        assert_eq!(read_frame(), [3, 0x80, 0x02]);
+        // Compressed framing: data length 0 (under the threshold, sent as is), then the packet.
+        let mut expected = horizon_protocol::buf::Writer::new();
+        expected.varint(0);
+        expected.varint(2);
+        expected.uuid(offline_uuid("Old"));
+        expected.string("Old");
+        expected.varint(0);
+        expected.uuid(offline_uuid("Old"));
+        assert_eq!(read_frame(), expected.data);
+        drop(client);
+        worker.join().unwrap();
+    }
+
     /// Having tables for Horizon to join an old server does not make the reverse direction supported.
     #[test]
     fn nbt_item_clients_are_refused_even_when_older_clients_are_enabled() {
@@ -3309,7 +3435,7 @@ mod tests {
         loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(p) => return p.profile,
                 other => panic!("unexpected login packet {other:?}"),
             }
@@ -3341,7 +3467,7 @@ mod tests {
         loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(_) => return Ok(()),
                 login::Clientbound::Disconnect(d) => return Err(d.reason_json),
                 other => panic!("unexpected login packet {other:?}"),
@@ -3927,7 +4053,7 @@ mod tests {
         loop {
             let (id, payload) = c.recv().unwrap();
             match login::Clientbound::decode(id, &payload).unwrap() {
-                login::Clientbound::Compression(p) => c.set_compression(p.threshold),
+                login::Clientbound::SetupCompression(_) => {}
                 login::Clientbound::LoginFinished(_) => break,
                 other => panic!("unexpected login packet {other:?}"),
             }
@@ -4787,6 +4913,52 @@ mod handshake_hook_tests {
         ));
         assert!(lan.shared.handshake.take().is_empty());
     }
+    #[test]
+    fn a_completed_login_survives_a_full_tick_inbox() {
+        let mut lan = lan();
+        let (tx, rx) = crate::lan::event_channel_with_capacity(64 << 10);
+        Arc::get_mut(&mut lan.shared).unwrap().events = tx;
+        lan.events = rx;
+        while lan.shared.events.send(NetEvent::Duplicate(1)).is_ok() {}
+        let batch = lan.poll();
+        assert!(!batch.is_empty());
+
+        let (_client, server) = horizon_protocol::connection::Pipe::pair();
+        let shared = lan.shared.clone();
+        let worker = std::thread::spawn(move || {
+            play(
+                Connection::local(server),
+                &shared,
+                Parts {
+                    channels: Default::default(),
+                    payload_transport: Transport::empty(),
+                    hidden_cauldron_kind: None,
+                    uuid: 42,
+                    name: "Alex".into(),
+                    properties: Vec::new(),
+                    info: ClientInformation::new(10),
+                    brand: "vanilla".into(),
+                    datapack_offer: None,
+                },
+                MEMORY_ADDRESS,
+                None,
+                None,
+                false,
+            );
+        });
+        // A failed login would publish a Left control message immediately,
+        // even with the whole previous batch still charged.
+        let early = lan.events.recv_timeout_owned(Duration::from_millis(100));
+        drop(batch);
+        assert!(early.is_err());
+        let next = lan
+            .events
+            .recv_timeout_owned(Duration::from_secs(5))
+            .unwrap();
+        assert!(matches!(next.into_parts().0, NetEvent::Joined(j) if j.uuid == 42));
+        worker.join().unwrap();
+    }
+
     #[test]
     fn play_conn_defers_packet_on_ingress_pressure_and_flushes_when_drained() {
         use io_pool::{Session, Verdict};

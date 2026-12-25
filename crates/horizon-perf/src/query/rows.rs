@@ -299,6 +299,8 @@ pub struct GpuPartCountsRow {
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 pub struct TimingRow {
     pub count: u64,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub over_50ms: Option<u64>,
     pub slowest_1pct_ms: f64,
     pub slowest_01pct_ms: f64,
     pub low_1pct: f64,

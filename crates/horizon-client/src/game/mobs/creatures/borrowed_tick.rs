@@ -192,6 +192,33 @@ impl Game<'_> {
                     .map(super::super::boat_leads::boat_state)
                     .collect();
                 let mut base = self.mob_world_base(&[]);
+                // The views are only lent during a turn. A native callback
+                // ends this borrow and drops all answers before it can edit
+                // a player. Do not re-batch the suffix on every such yield.
+                let mut guest_slots = horizon_client::fast_hash::FxHashMap::default();
+                if guests.len() >= 32 {
+                    for (slot, (conn, _)) in guests.iter().enumerate() {
+                        guest_slots.entry(*conn).or_insert(slot);
+                    }
+                }
+                let prepared = if cursor == 0
+                    && positions.is_none()
+                    && !guest_slots.is_empty()
+                    && mobs.len() >= 128
+                    && horizon_client::parallel::lanes() > 1
+                {
+                    let targets =
+                        super::super::lan_mobs::TargetPlayers::new(base.player.as_ref(), &guests);
+                    horizon_client::parallel::par_map(&mobs, 128, |part, out| {
+                        out.extend(part.iter().map(|m| {
+                            let at = m.position;
+                            let despawn = nearest.nearest(at.x, at.y, at.z).map(|p| p.position);
+                            (at, targets.nearest(at), despawn)
+                        }));
+                    })
+                } else {
+                    Vec::new()
+                };
                 // Install the shared observer only on the per-mob view below; keeping the
                 // reusable base empty lets its reference fields remain copyable between rows.
                 base.section_writer = None;
@@ -325,17 +352,21 @@ impl Game<'_> {
                             }
                         }
                     }
+                    // A push or teleport before this turn invalidates the
+                    // position-dependent answers for just this mob.
+                    let distances = prepared.get(i).filter(|row| row.0 == m.position);
                     let seen_guest = if resuming {
                         resume_guest
                     } else if guests.is_empty() {
                         None
                     } else {
                         let bound = bindings.get(&m.id).copied();
-                        let conn = super::super::lan_mobs::player_for(
+                        let conn = super::super::lan_mobs::player_for_prepared(
                             m,
                             base.player.as_ref(),
                             &guests,
                             bound,
+                            distances.map(|row| row.1),
                         );
                         match conn {
                             Some(conn) => {
@@ -352,9 +383,14 @@ impl Game<'_> {
                         cursor += 1;
                         continue;
                     }
-                    let nearest_player = nearest
-                        .nearest(m.position.x, m.position.y, m.position.z)
-                        .map(|p| p.position);
+                    let nearest_player = distances.map_or_else(
+                        || {
+                            nearest
+                                .nearest(m.position.x, m.position.y, m.position.z)
+                                .map(|p| p.position)
+                        },
+                        |row| row.2,
+                    );
                     // ServerLevel's EntityTickList contains only entity-ticking mobs
                     // (PersistentEntitySectionManager.startTicking/stopTicking).
                     // Keep this guard before both checkDespawn and its native event (#16749).
@@ -474,7 +510,13 @@ impl Game<'_> {
                     // guest's slot straight after. Its identity is captured with
                     // it, once: the player a goal resolves is the one the tick
                     // sees — a guest on a server, the game's own otherwise (arismoko/horizon#1077).
-                    let lent = seen_guest.and_then(|conn| guests.iter().position(|g| g.0 == conn));
+                    let lent = seen_guest.and_then(|conn| {
+                        if guest_slots.is_empty() {
+                            guests.iter().position(|g| g.0 == conn)
+                        } else {
+                            guest_slots.get(&conn).copied()
+                        }
+                    });
                     let active_player = match (seen_guest, lent) {
                         (None, _) => base.player.take(),
                         (Some(_), Some(k)) => spare

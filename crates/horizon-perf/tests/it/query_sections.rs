@@ -520,6 +520,10 @@ fn meta_exposes_capture_wide_tails_with_server_capacity_capped_at_twenty() {
                 side,
                 thread: 1,
                 count: 1000,
+                histogram: Some(Histogram {
+                    edges_ms: vec![25.0, 50.0, 100.0],
+                    counts: vec![990, 9, 1, 0],
+                }),
                 timing: Some(TimingSummary {
                     count: 1000,
                     slowest_1pct_ms: 25.0,
@@ -533,6 +537,7 @@ fn meta_exposes_capture_wide_tails_with_server_capacity_capped_at_twenty() {
         let reply = query(&["meta", &file]);
         let timing = meta_rows(&reply)[0].timing.as_ref().unwrap();
         assert_eq!(timing.count, 1000);
+        assert_eq!(timing.over_50ms, (side == SERVER).then_some(1));
         assert_eq!(timing.low_1pct, expected);
         assert_eq!(timing.low_01pct, 10.0);
         assert_eq!(timing.slowest_1pct_ms, 25.0);

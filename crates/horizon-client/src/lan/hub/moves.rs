@@ -22,6 +22,17 @@ impl Hub {
             let g = &self.guests[i];
             g.hover_excused && !self.hover_excused(g, g.position)
         };
+        // If both counters are already reset, neither check would
+        // change the row. Still re-evaluate a pending exemption above.
+        let g = &self.guests[i];
+        if !expired
+            && !g.client_is_floating
+            && g.above_ground_ticks == 0
+            && !g.vehicle_floating
+            && g.above_ground_vehicle_ticks == 0
+        {
+            return;
+        }
         let kick = self.guests.update(i, |g| {
             if expired {
                 g.hover_excused = false;

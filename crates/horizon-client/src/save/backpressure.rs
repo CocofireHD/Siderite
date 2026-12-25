@@ -1,7 +1,7 @@
 //! Backpressure for asynchronous world saves.
 use super::*;
 
-const MAX_ASYNC_CHUNK_WRITES: usize = 512;
+pub const MAX_ASYNC_CHUNK_WRITES: usize = 512;
 
 impl SaveDir {
     pub(super) fn encoding_for_save_later(
@@ -21,6 +21,7 @@ impl SaveDir {
             shape: self.shape,
             section_palettes: Some(Arc::clone(&self.section_palettes)),
             block_entities: Some(Arc::clone(&self.block_entities)),
+            provenance: self.provenance_on(),
         }))
     }
 }

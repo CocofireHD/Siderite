@@ -1,91 +1,163 @@
 <p align="center">
-  <picture>
-    <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/title-dark.png">
-    <img src="docs/media/readme/title-light.png" alt="Horizon" width="320">
-  </picture>
+  <img src="launch/siderite.svg" alt="" width="96">
 </p>
-
+<h1 align="center">Siderite</h1>
 <p align="center">
-  <b>Minecraft 26.3, rewritten from scratch in Rust.</b><br>
-  Play on existing worlds and servers.
+  A Minecraft Java Edition <strong>26.4.1</strong> dedicated server in Rust.<br>
+  Join with the vanilla client. Run the server without a JVM.
 </p>
-
 <p align="center">
-  <a href="https://playhorizon.dev/download"><img src="docs/media/readme/download-button.png" alt="Download the Horizon launcher for Windows, macOS and Linux" width="400"></a><br>
-  <sub>You need your own copy of Minecraft: Java Edition.</sub>
+  <a href="#linux-quick-start">Linux quick start</a> ·
+  <a href="#windows-11">Windows 11</a> ·
+  <a href="#linux-and-macos">Linux and macOS</a> ·
+  <a href="BENCHMARKS.md">Benchmarks</a> ·
+  <a href="KNOWN-GAPS.md">Known gaps</a> ·
+  <a href="CHANGELOG.md">Changelog</a>
 </p>
 
-<p align="center">
-  <a href="https://playhorizon.dev/docs/install"><b>Install guide</b></a> ·
-  <a href="https://playhorizon.dev/docs/"><b>Docs</b></a> ·
-  <a href="https://playhorizon.dev/mods"><b>Mods</b></a> ·
-  <a href="https://discord.gg/playhorizon"><b>Discord</b></a>
-</p>
+## Linux quick start
 
-<p align="center">
-  <img src="docs/media/readme/hero-lookout.webp" alt="A player's view from a wooden lookout over a village: a friend in diamond armour sneaks at the edge while a creeper flashes white behind her, another friend rides a horse between the houses below, and forest, snowy peaks and the sea run to the horizon" width="100%">
-</p>
+Use a recent Ubuntu, Debian or Fedora host (x86_64 or ARM64) with Bash, curl and
+root or sudo access. You need to own Minecraft Java Edition. **Running this
+command accepts the [Minecraft EULA](https://aka.ms/MinecraftEULA).**
 
-<p align="center">
-  <img src="docs/media/readme/signs.webp" alt="Three wooden signs: 3.5x faster start than modded Java, 38 percent more FPS than Java with Sodium, and a mod API to port your mods to Rust" width="100%">
-</p>
+```bash
+curl -fsSL https://raw.githubusercontent.com/SideriteMC/Siderite/linux-install/install.sh | bash
+```
 
-<p align="center">
-  <sub>*Against Java Edition with Sodium, Lithium, FerriteCore and ImmediatelyFast on a Ryzen 7 9800X3D with an RTX 5080. More computers on the <a href="https://playhorizon.dev/benchmarks">benchmarks page</a>.</sub>
-</p>
+The installer builds the server and downloads the required Minecraft 26.4.1
+files directly from Mojang. The first build can take a while. When the console
+shows `Done`, connect with Java Edition **26.4.1** on `SERVER_IP:25565`.
+Account verification is on. There is no whitelist. The installer leaves
+your firewall unchanged.
 
-<h2 align="center">What you get</h2>
+Type `stop` to save and exit. Repeat the command to restart without rebuilding.
+Your server lives in `~/SideriteServer-26.4.1`, or in
+`/var/lib/siderite/SideriteServer-26.4.1` under the dedicated `siderite`
+account if you installed as root. Older installations stay separate. Back up
+an old world before opening a copy on 26.4.1. Do not copy old resources.
 
-- **Vanilla Minecraft:** survival, creative and hardcore in every dimension, with the same terrain, mobs, villagers and redstone. Your saves open as they are.
-- **Multiplayer:** play on vanilla and Horizon servers or over LAN, or share your world with friends by invite code. You can [host a server](https://playhorizon.dev/docs/hosting) too.
-- **Mods:** Horizon's own mod system, with mods like zoom and a minimap, and shader packs. Browse the [catalogue](https://playhorizon.dev/mods) or [make a mod](https://playhorizon.dev/docs/make-a-mod).
-- **Beyond vanilla:** terrain up to 1,024 chunks away, HDR, controller support, graphics presets and dynamic lights.
-- **Dedicated server:** Server software for high performance, low memory usage, and near instant startup. See [the server benchmark](docs/performance/server-benchmarks.md).
+## Features
 
-<h2 align="center">What you need</h2>
+Siderite is [CocofireHD](https://github.com/CocofireHD)'s server-focused fork of
+[Horizon](https://github.com/horizon-rust/horizon). The Rust engine runs the world. A second
+program manages the console, backups, configuration and a local web panel. Players need no
+special launcher or client mod.
 
-- **Your own copy of Minecraft: Java Edition.** Horizon ships no Minecraft files. It builds them from the game you bought, so install version 26.3 and start it once.
-- **Windows, macOS or Linux:** Windows on x64 or ARM64, macOS 12 or later, Linux on x86-64.
+- **Explore together.** The server queues new terrain as tick times rise and spreads mob spawning
+  across worker threads. Check the server with `/tps`, `/tpsbar` and `/ping` in game.
+- **Track duplicated items.** The optional [item ledger](docs/antidupe.md) records stack
+  identities and warns operators about suspicious copies. It starts disabled.
+- **Bring a test world.** This is an early build. Use a copy of your save and keep a separate
+  backup. [Known gameplay and compatibility gaps](KNOWN-GAPS.md) include differences from vanilla.
+- **Customize the server.** Drop [TOML plugins](examples/plugins/) into `plugins/` for commands,
+  chat, rewards, timers and build rules. For custom logic, use the [Rust SDK](docs/plugins.md#rust-plugins).
+  Paper, Bukkit and Spigot JARs cannot run here.
 
-<h2 align="center">Made by the Horizon Team</h2>
+## Manual installation
 
-<table align="center">
-  <tr>
-    <td align="center" width="140"><a href="https://github.com/kacpherek"><img src="https://github.com/kacpherek.png?size=160" width="80" alt="Kacper"><br><b>Kacper</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/Online5277"><img src="https://github.com/Online5277.png?size=160" width="80" alt="Cosmic"><br><b>Cosmic</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/levzzz5154"><img src="https://github.com/levzzz5154.png?size=160" width="80" alt="levzzz"><br><b>levzzz</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/rdbtCVS"><img src="https://github.com/rdbtCVS.png?size=160" width="80" alt="rdbt"><br><b>rdbt</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/dezer-x"><img src="https://github.com/dezer-x.png?size=160" width="80" alt="Anthony S"><br><b>Anthony S</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/NikitaMGrimm"><img src="https://github.com/NikitaMGrimm.png?size=160" width="80" alt="Nikita"><br><b>Nikita</b></a></td>
-    <td align="center" width="140"><a href="https://github.com/ludovic111"><img src="https://github.com/ludovic111.png?size=160" width="80" alt="Ludovic Marie"><br><b>Ludovic Marie</b></a><br><sub>Founder</sub></td>
-  </tr>
-</table>
+Install Git, [stable Rust](https://rustup.rs/) (1.95 or later) and a JDK 25 with `javac`.
+On Windows, install the Visual Studio C++ build tools and Windows SDK if Rust asks for them.
+Use a backup copy of any existing world and prepare fresh 26.4.1 resources before upgrading.
+Launch your own Minecraft Java Edition 26.4.1 once and have the matching vanilla server JAR ready.
+Java is used to prepare the files. No Mojang files are distributed.
 
-<p align="center">
-  <sub>and everyone who has contributed</sub><br><br>
-  <a href="https://github.com/horizon-rust/horizon/graphs/contributors">Everyone who has contributed to Horizon</a>
-</p>
+### Windows 11
 
-<p align="center">
-  <a href="https://blacksmith.sh"><img src="docs/media/readme/blacksmith.png" alt="CI powered by Blacksmith" width="280"></a>
-  &nbsp;&nbsp;&nbsp;&nbsp;
-  <a href="https://coderabbit.link/horizon">
-    <picture>
-      <source media="(prefers-color-scheme: dark)" srcset="docs/media/readme/coderabbit-dark.png">
-      <source media="(prefers-color-scheme: light)" srcset="docs/media/readme/coderabbit-light.png">
-      <img src="docs/media/readme/coderabbit-light.png" alt="Code reviews by CodeRabbit" width="220">
-    </picture>
-  </a>
-</p>
+Run these commands in PowerShell. The example uses a new server folder in your user directory.
+Replace the JAR path with the location of your 26.4.1 server JAR.
 
-<p align="center">
-  <a href="docs/native-client.md#run-from-a-checkout"><b>Build guide</b></a> ·
-  <a href="docs/README.md"><b>Developer docs</b></a> ·
-  <a href="CONTRIBUTING.md"><b>Contributing</b></a> ·
-  <a href="GOVERNANCE.md"><b>Governance</b></a> ·
-  <a href="https://opencollective.com/horizonrust"><b>Sponsor</b></a>
-</p>
+```powershell
+git clone --branch siderite-26.4.1 https://github.com/SideriteMC/Siderite.git
+Set-Location Siderite
+$server = Join-Path $HOME 'SideriteServer'
+$bin = Join-Path $server 'bin'
+.\install.ps1 -Prefix $server
+& "$bin\horizon-prepare.exe" --prepare --root "$PWD" --server-jar "$HOME\Downloads\server.jar" --output "$server\resources"
+```
 
-<sub>Horizon is released under the [GNU LGPL, version 3 or later](LICENSE), for the project's original work. Code merged before the move from MIT stays available under the [MIT licence](LICENSES/MIT.txt). Dependencies keep their own licences, see the [notices](THIRD_PARTY_NOTICES.md). Founded by [Ludovic Marie](https://lu4ovic.com) and built by the Horizon Team and [its contributors](https://github.com/horizon-rust/horizon/graphs/contributors). You can support it on [Open Collective](https://opencollective.com/horizonrust) (fiscally hosted by [Open Source Collective](https://opencollective.com/opensource)), where every income and expense is public.</sub>
+Once preparation succeeds, run the setup wizard. Keep account verification on and add your
+Minecraft name to the whitelist.
 
-<sub>NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT. Minecraft is a trademark of Mojang Synergies AB; its code and assets belong to Mojang and Microsoft under the [Minecraft EULA](https://www.minecraft.net/en-us/eula).</sub>
+```powershell
+Set-Location $server
+.\bin\horizon-server.exe init
+.\bin\horizon-server.exe run
+```
+
+On later starts, open PowerShell in the server folder and run `.\bin\horizon-server.exe run`.
+For a faster development build, add `-Profile fast` to the installer command.
+
+### Create your first plugin
+
+From the server folder, use the plugin CLI installed with the server.
+
+```powershell
+.\bin\siderite-plugin.exe new hello
+.\bin\siderite-plugin.exe check
+```
+
+Start the server and type `/hello` in chat. Edit `plugins/hello.toml`, then use `splugins reload`
+in the console. Read the [plugin guide](docs/plugins.md) before installing third-party plugins.
+Their configured commands run with console privileges.
+
+### Enable duplicate item alerts
+
+Stop the server and back up the world. In the server folder, open `server.toml` and add
+the following section, or edit the existing one. Restart the server and run
+`antidupe status` in the console.
+
+```toml
+[antidupe]
+enabled = true
+mode = "alert"
+```
+
+By default, the ledger tracks unstackable items. See [tracking options and recovery](docs/antidupe.md)
+for tracking valuables, tracing a stack and holding a suspicious item for review.
+
+### Linux and macOS
+
+Run from a terminal with a C/C++ toolchain installed. Replace the server JAR path as needed.
+
+```sh
+git clone --branch siderite-26.4.1 https://github.com/SideriteMC/Siderite.git
+cd Siderite
+server="$HOME/SideriteServer"
+PREFIX="$server" bash ./install.sh
+"$server/bin/horizon-prepare" --prepare --root "$PWD" --server-jar "$HOME/Downloads/server.jar" --output "$server/resources"
+cd "$server"
+./bin/horizon-server init
+./bin/horizon-server run
+```
+
+For a headless host, prepare the files on your desktop and copy the resulting `resources`
+directory to the server folder. Build the two runtime programs for the host's operating system.
+
+## Join and manage
+
+1. Wait for `Done` in the console. Open **Multiplayer → Direct Connection** in Minecraft 26.4.1 and
+   connect to `localhost:25565` on the same PC, or enter the host's address and configured port.
+2. In the console, type `list` to check who joined. Type `stop` to save and shut down.
+3. From another terminal in the server folder, use `bin/horizon-server status`,
+   `bin/horizon-server backup` or `bin/horizon-server panel`. Keep the panel on loopback.
+   On Windows use `.\bin\horizon-server.exe` followed by the same command.
+
+The server writes `server.toml` on first setup. Use the [hosting reference](docs/hosting.md)
+for configuration and the [Dockerfile](packaging/server/Dockerfile) or
+[Pterodactyl egg](packaging/server/pterodactyl-egg-standalone.json) for hosting.
+Upstream's download commands install Horizon. To update a source install of Siderite,
+back up, stop the server, update this checkout and rerun the installer with the same prefix.
+
+[Report a bug](https://github.com/SideriteMC/Siderite/issues) with your build, client version,
+steps to reproduce and relevant logs. Remove tokens, addresses and personal information first.
+
+## Credits and license
+
+Built on the work of the [Horizon Team and contributors](https://github.com/horizon-rust/horizon/graphs/contributors).
+See [NOTICE.md](NOTICE.md), the [LGPL-3.0-or-later license](LICENSE),
+[earlier MIT-licensed work](LICENSES/MIT.txt) and [third-party notices](THIRD_PARTY_NOTICES.md).
+
+Siderite is an independent fork. It is not affiliated with or supported by the Horizon Team.
+NOT AN OFFICIAL MINECRAFT PRODUCT. NOT APPROVED BY OR ASSOCIATED WITH MOJANG OR MICROSOFT.
+Minecraft is a trademark of Mojang Synergies AB.

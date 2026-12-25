@@ -11,9 +11,7 @@ use crate::{
 use horizon_core::nbt::{Compound, Tag};
 use horizon_protocol::{
     buf::{BitSet, Codec, List, Writer, check_network_nbt, set_bit},
-    chunk::{
-        BIOMES, BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy,
-    },
+    chunk::{BLOCKS, BlockEntityInfo, ChunkData, Heightmaps, LightData, Paletted, Strategy},
     packets::play::{ChunkBiomeData, LevelChunkWithLight},
     registry::{Builtin, ceil_log2},
 };
@@ -213,9 +211,9 @@ fn entry<'a>(
     cache: &'a mut FxHashMap<usize, Encoded>,
     section: &Arc<Section>,
 ) -> &'a mut Encoded {
-    if cache.len() >= CACHE_SWEEP {
+    if cache.len() >= SECTION_LIMIT && !cache.contains_key(&(Arc::as_ptr(section) as usize)) {
         cache.retain(|_, e| e.section.strong_count() > 0);
-        if cache.len() >= CACHE_SWEEP / 2 {
+        if cache.len() >= SECTION_LIMIT / 2 {
             cache.clear();
         }
     }
@@ -279,6 +277,13 @@ fn occupied(
                 .flags
                 .get(s.blocks.get(0) as usize)
                 .is_some_and(|f| f & NON_AIR != 0)
+        } else if entries.len() >= CACHE_SWEEP {
+            // A light query visits eight neighbours for every column sent.
+            // Above the normal budget, never evict a batch of freshly
+            // encoded sections to remember a neighbour's single bit.
+            entries
+                .get(&(Arc::as_ptr(s) as usize))
+                .map_or_else(|| coder.non_air(s), |e| e.non_air)
         } else {
             entry(coder, &mut entries, s).non_air
         };
@@ -325,6 +330,7 @@ impl SectionCoder {
     fn wire(&self, section: &Section) -> (Arc<[u8]>, Entities) {
         let (encoded, entities) = self.section(section);
         let mut w = horizon_protocol::buf::Writer::new();
+        w.data.reserve(encoded.wire_size());
         encoded.write(&mut w);
         (w.data.into(), entities.into())
     }
@@ -376,12 +382,12 @@ impl SectionCoder {
         } else {
             let mut unpacked = [0u32; BLOCKS];
             section.unpack(&mut unpacked);
-            let mut values = Vec::with_capacity(BLOCKS);
+            let mut values = [0i32; BLOCKS];
             for (i, &v) in unpacked.iter().enumerate() {
                 if count(v, 1) {
                     entities.push((i as u16, v));
                 }
-                values.push(v as i32);
+                values[i] = v as i32;
             }
             Paletted::from_values(&values, Strategy::Blocks, global_bits)
         };
@@ -397,7 +403,7 @@ impl SectionCoder {
     }
 
     /// The section's biome container (`PalettedContainerRO.write`'s), in
-    /// network biome ids.
+    /// network biome ids: 26.4's, a biome per block.
     fn biomes(&self, section: &Section) -> Paletted {
         let net = |v: u32| {
             self.biome_ids
@@ -412,13 +418,18 @@ impl SectionCoder {
                 data: Vec::new(),
             };
         }
-        let values: Vec<i32> = (0..BIOMES).map(|j| net(section.biomes.get(j))).collect();
-        Paletted::from_values(&values, Strategy::Biomes, self.biome_bits)
+        let mut values = [0i32; BLOCKS];
+        for (j, v) in values.iter_mut().enumerate() {
+            *v = net(section.biome_at_block(j));
+        }
+        Paletted::from_values(&values, Strategy::BlockBiomes, self.biome_bits)
     }
 }
 
-/// Sections kept before the ones no longer resident are dropped.
+/// Normal section budget. Reserve additional space only for wire data
+/// during large sends, with a hard upper bound even for a single batch.
 const CACHE_SWEEP: usize = 1 << 15;
+const SECTION_LIMIT: usize = CACHE_SWEEP * 4;
 
 /// Listed uncached section occurrences below which a batch is encoded on the tick's thread
 /// alone: waking the warm-up threads costs more than a few sections.
@@ -573,6 +584,7 @@ impl TerrainEncoder {
                 // Even a replacement that has the same entity kind must not expose the original tag.
                 entities.retain(|&(i, state)| original[usize::from(i)] == state);
                 let mut writer = Writer::new();
+                writer.data.reserve(encoded.wire_size());
                 encoded.write(&mut writer);
                 Some((writer.data.into(), entities.into()))
             })
@@ -730,6 +742,15 @@ impl Prepared {
         self.write_with_tag_slot().0
     }
 
+    fn for_batch(&self, shared: bool) -> super::Body {
+        let bytes = self.write();
+        if shared {
+            super::Body::shared(bytes)
+        } else {
+            super::Body::Owned(bytes)
+        }
+    }
+
     fn write_with_tag_slot(&self) -> (Vec<u8>, usize) {
         let lights = light_sections(&self.sections, self.around, SectionLight::of);
         let buffer: usize = self.wires.iter().map(|w| w.len()).sum();
@@ -764,19 +785,26 @@ impl Prepared {
 /// Bodies to finish, each taken by whichever thread is free first. A body
 /// another thread is still writing is waited for (`OnceLock::get_or_init`).
 struct Bodies {
-    columns: Vec<Prepared>,
+    columns: Vec<(Prepared, bool)>,
     next: AtomicUsize,
-    done: Vec<OnceLock<std::sync::Mutex<Vec<u8>>>>,
+    done: Vec<OnceLock<std::sync::Mutex<Option<super::Body>>>>,
 }
 impl Bodies {
+    fn finish(&self, i: usize) -> &std::sync::Mutex<Option<super::Body>> {
+        self.done[i].get_or_init(|| {
+            let (column, shared) = &self.columns[i];
+            std::sync::Mutex::new(Some(column.for_batch(*shared)))
+        })
+    }
+
     /// Take work until none is left.
     fn run(&self) {
         loop {
             let i = self.next.fetch_add(1, Ordering::Relaxed);
-            let Some(column) = self.columns.get(i) else {
+            if i >= self.columns.len() {
                 return;
-            };
-            self.done[i].get_or_init(|| std::sync::Mutex::new(column.write()));
+            }
+            self.finish(i);
         }
     }
 }
@@ -1267,6 +1295,84 @@ impl ChunkEncoder {
         around
     }
 
+    /// Resolve each resident neighbour only once across overlapping views.
+    /// Keep proto reads on the simulation thread. Workers only inspect
+    /// immutable sections and the warmed cache, with no per-section lock.
+    fn batch_surroundings(
+        &self,
+        chunks: &[&Chunk],
+        world: &crate::world::World,
+        protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
+    ) -> Vec<SectionMask> {
+        let mut keys = FxHashMap::default();
+        let mut resident = Vec::new();
+        let mut neighbourhoods = Vec::with_capacity(chunks.len());
+        for chunk in chunks {
+            let mut indices = [usize::MAX; 9];
+            let mut bits = SectionMask::EMPTY;
+            for dz in -1..=1 {
+                for dx in -1..=1 {
+                    let key = (chunk.x + dx, chunk.z + dz);
+                    let &(idx, proto) = &*keys.entry(key).or_insert_with(|| {
+                        if let Some(column) = world.chunks.get(&key) {
+                            resident.push(&**column);
+                            (resident.len() - 1, SectionMask::EMPTY)
+                        } else {
+                            let mut mask = SectionMask::EMPTY;
+                            if let Some(sections) = protos(key.0, key.1) {
+                                for i in sections.iter() {
+                                    if self.sections.contains(&i) {
+                                        mask.insert(i - self.sections.start);
+                                    }
+                                }
+                            }
+                            (usize::MAX, mask)
+                        }
+                    });
+                    indices[((dz + 1) * 3 + dx + 1) as usize] = idx;
+                    bits |= proto;
+                }
+            }
+            neighbourhoods.push((bits, indices));
+        }
+        let masks = {
+            let locked = self.cache.lock().unwrap();
+            let (cache, range, coder) = (&*locked, &self.sections, &self.coder);
+            crate::parallel::par_map(&resident, 16, |part, out| {
+                out.extend(part.iter().map(|column| {
+                    let mut bits = SectionMask::EMPTY;
+                    for (i, section) in column.sections[range.clone()].iter().enumerate() {
+                        let occupied = if section.blocks.bits() == 0 {
+                            coder
+                                .flags
+                                .get(section.blocks.get(0) as usize)
+                                .is_some_and(|f| f & NON_AIR != 0)
+                        } else {
+                            cache
+                                .get(&(Arc::as_ptr(section) as usize))
+                                .map_or_else(|| coder.non_air(section), |e| e.non_air)
+                        };
+                        if occupied {
+                            bits.insert(i);
+                        }
+                    }
+                    bits
+                }));
+            })
+        };
+        neighbourhoods
+            .into_iter()
+            .map(|(mut bits, indices)| {
+                for idx in indices {
+                    if let Some(mask) = masks.get(idx) {
+                        bits |= *mask;
+                    }
+                }
+                bits
+            })
+            .collect()
+    }
+
     /// The chunk column with its light and block entities, as the body
     /// `Clientbound::encode` gives for its LevelChunkWithLight. `world` gives
     /// the neighbouring columns, whose sections decide which light layers
@@ -1424,6 +1530,31 @@ impl ChunkEncoder {
     /// results to themselves until then), and what one of them is still on
     /// is made again by `body_in`, the same.
     pub fn warm(&self, columns: &[&Chunk]) {
+        // Sweep between batches, before the workers populate the cache.
+        // Keep this batch's hits even when the previous working set is
+        // too large. A mid-batch clear makes the tick thread redo the
+        // workers' encoding serially.
+        {
+            let mut cache = self.cache.lock().unwrap();
+            let needed = columns.len().saturating_mul(self.sections.len());
+            // A small batch (even one with no columns) says nothing about
+            // the working set of the following players. Sweep only under
+            // pressure, keeping live entries when dead ones make enough room.
+            if needed != 0 && cache.len().saturating_add(needed) >= SECTION_LIMIT {
+                cache.retain(|_, entry| entry.section.strong_count() > 0);
+            }
+            if needed != 0
+                && cache.len().saturating_add(needed) >= SECTION_LIMIT
+                && !cache.is_empty()
+            {
+                let keep: crate::fast_hash::FxHashSet<_> = columns
+                    .iter()
+                    .flat_map(|c| &c.sections[self.sections.clone()])
+                    .map(|s| Arc::as_ptr(s) as usize)
+                    .collect();
+                cache.retain(|k, _| keep.contains(k));
+            }
+        }
         let Some(job) = self.job(columns) else {
             return;
         };
@@ -1558,9 +1689,36 @@ impl ChunkEncoder {
         world: &crate::world::World,
         protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
     ) -> Vec<Vec<u8>> {
-        let columns: Vec<Prepared> = chunks
+        self.batch_bodies(chunks, world, protos, &[])
+            .into_iter()
+            .map(super::Body::into_vec)
+            .collect()
+    }
+
+    /// Also let the writing thread copy multi-recipient columns into
+    /// shared storage. Empty counts request individually owned packets.
+    pub(super) fn batch_bodies(
+        &self,
+        chunks: &[&Chunk],
+        world: &crate::world::World,
+        protos: &dyn Fn(i32, i32) -> Option<SectionMask>,
+        uses: &[usize],
+    ) -> Vec<super::Body> {
+        debug_assert!(uses.is_empty() || chunks.len() == uses.len());
+        let masks = (chunks.len() >= 16 && crate::parallel::lanes() > 1)
+            .then(|| self.batch_surroundings(chunks, world, protos));
+        let columns: Vec<_> = chunks
             .iter()
-            .map(|c| self.prepare(c, &world.block_entities, self.around(c, world, protos)))
+            .enumerate()
+            .map(|(i, c)| {
+                let mask = masks
+                    .as_ref()
+                    .map_or_else(|| self.around(c, world, protos), |m| m[i]);
+                (
+                    self.prepare(c, &world.block_entities, mask),
+                    !uses.is_empty() && uses[i] > 1,
+                )
+            })
             .collect();
         let pool = if columns.len() >= BODIES_MIN {
             warm_pool()
@@ -1568,7 +1726,10 @@ impl ChunkEncoder {
             None
         };
         let Some(pool) = pool else {
-            return columns.iter().map(Prepared::write).collect();
+            return columns
+                .iter()
+                .map(|(c, shared)| c.for_batch(*shared))
+                .collect();
         };
         let job = Arc::new(Bodies {
             done: columns.iter().map(|_| OnceLock::new()).collect(),
@@ -1578,12 +1739,13 @@ impl ChunkEncoder {
         pool.post(Job::Bodies(job.clone()));
         job.run();
         pool.clear(Arc::as_ptr(&job).cast());
-        job.columns
-            .iter()
-            .zip(&job.done)
-            .map(|(c, done)| {
-                let body = done.get_or_init(|| std::sync::Mutex::new(c.write()));
-                std::mem::take(&mut *body.lock().unwrap())
+        (0..job.columns.len())
+            .map(|i| {
+                job.finish(i)
+                    .lock()
+                    .unwrap()
+                    .take()
+                    .expect("one result per column")
             })
             .collect()
     }
@@ -1664,7 +1826,12 @@ impl ChunkEncoder {
         view: Option<&TerrainWires>,
     ) -> (Vec<Arc<[u8]>>, Vec<BlockEntityInfo>) {
         let mut wires = Vec::with_capacity(self.sections.len());
-        let mut entity_infos = Vec::new();
+        // Most columns have just been warmed. Read consecutive hits under
+        // one lock, and avoid bumping the reference count of empty tag lists.
+        // A miss computes outside the lock. Resolve live tags only after
+        // releasing the cache, since mod callbacks can re-enter the encoder.
+        let mut candidates = Vec::new();
+        let mut cache = None;
         for (i, s) in chunk
             .sections
             .iter()
@@ -1672,15 +1839,35 @@ impl ChunkEncoder {
             .skip(self.sections.start)
             .take(self.sections.len())
         {
-            let (encoded, entities) = view
-                .and_then(|view| view.0.get(i - self.sections.start)?.clone())
-                .unwrap_or_else(|| self.section_wire(s));
-            // The section's block entity blocks, kept with its bytes, in the
-            // order a scan of every block would find them.
+            let hit = view
+                .and_then(|view| view.0.get(i - self.sections.start)?.as_ref())
+                .or_else(|| {
+                    cache
+                        .get_or_insert_with(|| self.cache.lock().unwrap())
+                        .get(&(Arc::as_ptr(s) as usize))?
+                        .wire
+                        .as_ref()
+                });
+            if let Some((encoded, entities)) = hit {
+                wires.push(encoded.clone());
+                if !entities.is_empty() {
+                    candidates.push((i, entities.clone()));
+                }
+            } else {
+                drop(cache.take());
+                let (encoded, entities) = self.section_wire(s);
+                wires.push(encoded);
+                if !entities.is_empty() {
+                    candidates.push((i, entities));
+                }
+            }
+        }
+        drop(cache);
+        let mut entity_infos = Vec::new();
+        for (i, entities) in candidates {
             entity_infos.extend(entities.iter().filter_map(|&(index, state)| {
                 self.chunk_entity_info(chunk, block_entities, i, index, state)
             }));
-            wires.push(encoded);
         }
         Self::order_chunk_entities(chunk, &mut entity_infos);
         (wires, entity_infos)
@@ -1943,7 +2130,13 @@ pub fn pot_tag(chunk: &Chunk, pos: (i32, i32, i32)) -> Option<Tag> {
     })?;
     let entries: Vec<_> = ["sherds", "LootTable", "LootTableSeed", "item"]
         .into_iter()
-        .filter_map(|k| Some((k, at.get(k)?.clone())))
+        .filter_map(|k| {
+            let mut value = at.get(k)?.clone();
+            if k == "item" {
+                crate::save::strip_provenance(&mut value);
+            }
+            Some((k, value))
+        })
         .collect();
     (!entries.is_empty()).then(|| Tag::compound(entries))
 }
@@ -2094,6 +2287,7 @@ fn write_light(lights: &[(usize, SectionLight)], sky: bool, w: &mut Writer) {
 mod tests {
     use super::*;
     use crate::chunk::{MIN_Y, SECTIONS};
+    use crate::fast_hash::FxHashMap;
     use horizon_core::nbt::JavaString;
     use horizon_protocol::packets::play;
 
@@ -2156,7 +2350,7 @@ mod tests {
             found
         };
         let sent = |chunk: &Chunk| {
-            let packet = encoder.encode(chunk, &HashMap::new());
+            let packet = encoder.encode(chunk, &FxHashMap::default());
             let infos = packet.chunk.block_entities;
             infos
                 .iter()
@@ -2250,7 +2444,7 @@ mod tests {
         let mut machine = ModBlockEntity::new("test:machine".into(), Default::default());
         machine.nbt.insert("active".into(), Tag::Byte(1));
         machine.nbt.insert("recipe".into(), Tag::Int(7));
-        let mut block_entities = HashMap::from([
+        let mut block_entities = FxHashMap::from_iter([
             (
                 (1, MIN_Y + 2, 3),
                 BlockEntity::Mod(Box::new(machine.clone())),
@@ -2336,7 +2530,7 @@ mod tests {
             },
         );
         machine.set_client_update_fields(Compound::from([effect.clone()]));
-        let entities = HashMap::from([(pos, BlockEntity::Mod(Box::new(machine)))]);
+        let entities = FxHashMap::from_iter([(pos, BlockEntity::Mod(Box::new(machine)))]);
         let plain = Tag::Compound(Compound::from([progress.clone()]));
         for _ in 0..2 {
             let sent = encoder.encode(&chunk, &entities).chunk.block_entities;
@@ -2430,7 +2624,7 @@ mod tests {
             hanging: true,
             ..Default::default()
         };
-        let block_entities = HashMap::from([
+        let block_entities = FxHashMap::from_iter([
             (notice, BlockEntity::Sign(sign.clone())),
             (lantern, BlockEntity::Sign(hanging.clone())),
             (casing, BlockEntity::Sign(sign.clone())),
@@ -2465,7 +2659,7 @@ mod tests {
         assert!(
             matches!((&loaded, &entity), (BlockEntity::Sign(a), BlockEntity::Sign(b)) if a == b)
         );
-        let changed = HashMap::from([(notice, entity)]);
+        let changed = FxHashMap::from_iter([(notice, entity)]);
         for encoder in [encoder.detached(), encoder] {
             let sent = encoder.encode(&chunk, &changed).chunk.block_entities;
             assert_eq!(
@@ -2489,6 +2683,80 @@ mod tests {
     }
 
     #[test]
+    fn provenance_pot_update_bytes_hide_outer_and_nested_stack_ids() {
+        use crate::items::ItemStack;
+        use horizon_core::provenance::{StackId, with_disk_codec};
+
+        let encode = |outer, inner| {
+            let mut item = ItemStack::new("minecraft:shulker_box", 1);
+            let mut sword = ItemStack::new("minecraft:diamond_sword", 1);
+            item.stack_id = outer;
+            sword.stack_id = inner;
+            item.data_mut().container.push((0, sword));
+            let saved = with_disk_codec(|| crate::save::item_to_nbt(&item));
+            let mut chunk = Chunk::empty(0, 0);
+            Arc::make_mut(chunk.saved.get_or_insert_default())
+                .block_entities
+                .push(Tag::compound([
+                    ("id", Tag::String("minecraft:decorated_pot".into())),
+                    ("x", Tag::Int(0)),
+                    ("y", Tag::Int(64)),
+                    ("z", Tag::Int(0)),
+                    ("item", saved.clone()),
+                ]));
+            let tag = pot_tag(&chunk, (0, 64, 0)).unwrap();
+            let bytes = horizon_core::nbt::write_network(&tag, Default::default()).unwrap();
+            (saved, bytes)
+        };
+        let (plain, plain_bytes) = encode(StackId::NONE, StackId::NONE);
+        let (tracked, tracked_bytes) = encode(StackId::new(5, 32), StackId::new(5, 33));
+        assert_ne!(plain, tracked, "fixture actually stores both identities");
+        assert_eq!(tracked_bytes, plain_bytes);
+    }
+
+    #[test]
+    fn provenance_chunk_packet_keeps_disk_ids_private() {
+        use crate::items::ItemStack;
+        use horizon_core::provenance::StackId;
+        let states = ["minecraft:air", "minecraft:chest", "minecraft:oak_shelf"]
+            .map(|name| (Arc::<str>::from(name), false));
+        let builtin = Builtin::parse(
+            r#"{"minecraft:block_entity_type":{"entries":{"minecraft:chest":{"protocol_id":1},"minecraft:shelf":{"protocol_id":2}}}}"#,
+        ).unwrap();
+        let mut encoder = ChunkEncoder::new(states, &builtin, &[], &[]);
+        let mut chunk = Chunk::empty(0, 0);
+        chunk.set(0, 64, 0, 1);
+        chunk.set(1, 64, 0, 2);
+        let untracked = ItemStack::new("minecraft:netherite_sword", 1);
+        let mut tracked = untracked.clone();
+        tracked.stack_id = StackId::new(5, 32);
+        let encode = |encoder: &mut ChunkEncoder, item: ItemStack| {
+            let chest = BlockEntity::Chest(vec![Some(item.clone())]);
+            let shelf = BlockEntity::Shelf(Box::new(crate::chunk::block_entity::Shelf {
+                items: [Some(item), None, None],
+                ..Default::default()
+            }));
+            let entities = FxHashMap::from_iter([((0, 64, 0), chest), ((1, 64, 0), shelf)]);
+            let sent = encoder.encode(&chunk, &entities).chunk.block_entities;
+            assert!(
+                !sent.is_empty(),
+                "shelf stack must be transmitted by the chunk packet"
+            );
+            sent.into_iter()
+                .map(|entity| entity.tag)
+                .collect::<Vec<_>>()
+        };
+        let plain = encode(&mut encoder, untracked);
+        let tracked = encode(&mut encoder, tracked);
+        assert_eq!(tracked, plain);
+        assert!(
+            tracked
+                .iter()
+                .all(|tag| !format!("{tag:?}").contains("horizon:stack_id"))
+        );
+    }
+
+    #[test]
     fn uniform_and_mixed_biomes_keep_the_network_palette() {
         let names = ["minecraft:plains".to_owned(), "minecraft:desert".to_owned()];
         let encoder = ChunkEncoder::new(
@@ -2497,7 +2765,10 @@ mod tests {
             &names,
             &[names[1].clone(), names[0].clone()],
         );
-        let mut section = Section::default();
+        let mut section = Section {
+            biomes: horizon_core::paletted::PalettedContainer::new(crate::chunk::BLOCK_BIOME_STRATEGY, 0),
+            ..Section::default()
+        };
         assert_eq!(
             encoder.coder.biomes(&section),
             Paletted {
@@ -2506,14 +2777,26 @@ mod tests {
                 data: Vec::new()
             }
         );
-        section.biomes.set(13, 1);
-        let mut expected = [1; BIOMES];
-        expected[13] = 0;
+        let mut quart = Section::default();
+        quart.biomes.set(63, 1);
+        let mut expanded = [1; BLOCKS];
+        for y in 12..16 {
+            for z in 12..16 {
+                expanded[y * 256 + z * 16 + 12..y * 256 + z * 16 + 16].fill(0);
+            }
+        }
+        assert_eq!(
+            encoder.coder.biomes(&quart),
+            Paletted::from_values(&expanded, Strategy::BlockBiomes, 1)
+        );
+        section.biomes.set(BLOCKS - 1, 1);
+        let mut expected = [1; BLOCKS];
+        expected[BLOCKS - 1] = 0;
         assert_eq!(
             encoder.coder.biomes(&section),
-            Paletted::from_values(&expected, Strategy::Biomes, 1)
+            Paletted::from_values(&expected, Strategy::BlockBiomes, 1)
         );
-        section.biomes.set(13, 0);
+        section.biomes.set(BLOCKS - 1, 0);
         assert_eq!(
             encoder.coder.biomes(&section),
             Paletted {
@@ -2575,7 +2858,10 @@ mod tests {
         }
         for c in [&a, &b] {
             let expected: Vec<u8> = c.sections.iter().flat_map(|s| fresh(&encoder, s)).collect();
-            assert_eq!(encoder.encode(c, &HashMap::new()).chunk.buffer, expected);
+            assert_eq!(
+                encoder.encode(c, &FxHashMap::default()).chunk.buffer,
+                expected
+            );
         }
     }
 
@@ -2599,7 +2885,7 @@ mod tests {
         let encoder = encoder();
         let mut chunk = Chunk::empty(0, 0);
         chunk.set(1, MIN_Y + 2, 3, 1);
-        let before = encoder.encode(&chunk, &HashMap::new());
+        let before = encoder.encode(&chunk, &FxHashMap::default());
         assert_eq!(encoder.occupied(&chunk), SectionMask::single(0));
         assert_eq!(
             &*encoder.section_wire(&chunk.sections[0]).0,
@@ -2609,7 +2895,7 @@ mod tests {
         chunk.set(4, MIN_Y + 20, 4, 2);
         chunk.set(1, MIN_Y + 2, 3, 0);
         assert_eq!(encoder.occupied(&chunk), SectionMask::single(1));
-        let after = encoder.encode(&chunk, &HashMap::new());
+        let after = encoder.encode(&chunk, &FxHashMap::default());
         assert_ne!(before.chunk.buffer, after.chunk.buffer);
         let mut expected = Vec::new();
         for s in &chunk.sections {
@@ -2647,16 +2933,16 @@ mod tests {
         let mut chunk = Chunk::empty(0, 0);
         let mut light = Box::new([0x5Au8; 4096]);
         Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light.clone());
-        let first = encoder.encode(&chunk, &HashMap::new()).light;
+        let first = encoder.encode(&chunk, &FxHashMap::default()).light;
         assert_eq!(first, light_data(&chunk.sections, SectionMask::ALL));
         // Relighting moves the section, so the cached layers aren't reused.
         light[7] = 0xF3;
         Arc::make_mut(&mut chunk.sections[2]).light = Light::Full(light);
-        let second = encoder.encode(&chunk, &HashMap::new()).light;
+        let second = encoder.encode(&chunk, &FxHashMap::default()).light;
         assert_ne!(first, second);
         assert_eq!(second, light_data(&chunk.sections, SectionMask::ALL));
         // Sent again unchanged (a player coming back in range), the same light.
-        assert_eq!(encoder.encode(&chunk, &HashMap::new()).light, second);
+        assert_eq!(encoder.encode(&chunk, &FxHashMap::default()).light, second);
     }
 
     /// A light update carries the layers of the sections that changed, and
@@ -2775,7 +3061,7 @@ mod tests {
             chunk.set(x, y, z, state);
         }
         // A sign's update tag goes with the column.
-        let mut entities = HashMap::new();
+        let mut entities = FxHashMap::default();
         entities.insert(
             (-7 * 16 + 8, 64, 12 * 16 + 1),
             BlockEntity::Sign(crate::signs::SignData::default()),
@@ -2908,6 +3194,22 @@ mod tests {
         assert!(chunks.len() * SECTIONS >= WARM_MIN);
         warmed.warm(&chunks);
         assert_eq!(bodies(&warmed), expected);
+        assert_eq!(warmed.bodies_with(&chunks, &world, &|_, _| None), expected);
+        let uses: Vec<_> = (0..chunks.len()).map(|i| 1 + i % 2).collect();
+        assert_eq!(
+            warmed.batch_bodies(&chunks, &world, &|_, _| None, &uses),
+            expected
+        );
+        // Only proto neighbours light the outermost layer in these columns.
+        let protos = |x, z| (x == -3 && z == 0).then(|| SectionMask::below(SECTIONS));
+        let expected_protos: Vec<_> = chunks
+            .iter()
+            .map(|c| alone.body_with(c, &world, &protos))
+            .collect();
+        assert_eq!(
+            warmed.bodies_with(&chunks, &world, &protos),
+            expected_protos
+        );
         // Run on this thread alone, the job makes every column's heightmaps
         // (once for the column there twice) and sections.
         let mut cold = ChunkEncoder::new(states, &builtin, &[], &[]);
@@ -2946,9 +3248,9 @@ mod tests {
             &[],
             &[],
         );
-        let overworld = encoder.encode(&chunk, &HashMap::new());
+        let overworld = encoder.encode(&chunk, &FxHashMap::default());
         encoder.set_dimension(LevelShape::NETHER);
-        let nether = encoder.encode(&chunk, &HashMap::new());
+        let nether = encoder.encode(&chunk, &FxHashMap::default());
         // An all-air section is the same bytes wherever it is.
         let per_section = overworld.chunk.buffer.len() / SECTIONS;
         assert_eq!(nether.chunk.buffer.len(), per_section * 16);
@@ -2970,9 +3272,9 @@ mod tests {
         let mut chunk = Chunk::with_layout(0, 0, shape.column());
         chunk.set(3, 2000, 4, 1);
         let mut encoder = encoder();
-        let vanilla = encoder.encode(&Chunk::empty(0, 0), &HashMap::new());
+        let vanilla = encoder.encode(&Chunk::empty(0, 0), &FxHashMap::default());
         encoder.set_dimension(shape);
-        let tall = encoder.encode(&chunk, &HashMap::new());
+        let tall = encoder.encode(&chunk, &FxHashMap::default());
         // 131 sections, one of them holding stone instead of air: longer than
         // 131 air sections, and the sky light layers reach one above the top.
         let per_section = vanilla.chunk.buffer.len() / SECTIONS;

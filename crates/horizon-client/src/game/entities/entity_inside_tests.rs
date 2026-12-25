@@ -29,24 +29,35 @@ fn a_mob_presses_a_plate_only_inside_the_simulation_distance() {
             .get("minecraft:zombie")
             .unwrap()
             .clone();
-        // The player in chunk (0, 0); a zombie on a plate in chunk (2, 0), inside
-        // the simulation distance, and another in chunk (8, 0): loaded and in
-        // view, but past it.
+        // Two plates inside the simulation distance and one past it.
         game.player = Some(
             horizon_client::motion::PlayerMotion::new(game.motion, Vec3::new(8.5, 65.0, 8.5))
                 .unwrap(),
         );
-        for (cx, x, id) in [(2, 40, 1), (8, 136, 2)] {
+        for cx in [2, 8] {
             game.world
                 .chunks
                 .insert((cx, 0), Arc::new(Chunk::empty(cx, 0)));
             game.load_ticking_neighbourhood(cx, 0);
+        }
+        for (x, id) in [(40, 1), (136, 2), (44, 3)] {
             game.world.set(x, 63, 8, stone).unwrap();
             game.world.set(x, 64, 8, plate).unwrap();
             game.mobs.push(Mob::new(
                 id,
                 zombie.clone(),
                 Vec3::new(f64::from(x) + 0.5, 64.0, 8.5),
+                0.0,
+            ));
+        }
+        // Each box straddles four columns and two heights. With tick workers
+        // enabled the contacts are classified in parallel. Powering the
+        // first plate invalidates that snapshot before the second plate.
+        for id in 4..604 {
+            game.mobs.push(Mob::new(
+                id,
+                zombie.clone(),
+                Vec3::new(38.0, 64.0, 11.0),
                 0.0,
             ));
         }
@@ -57,9 +68,6 @@ fn a_mob_presses_a_plate_only_inside_the_simulation_distance() {
             !ticking(136, 8),
             "chunk (8, 0) is past the simulation distance"
         );
-        for _ in 0..3 {
-            game.tick_blocks().unwrap();
-        }
         let powered = |game: &Game<'_>, x: i32| {
             let state = game.world.block(x, 64, 8);
             registry
@@ -69,7 +77,11 @@ fn a_mob_presses_a_plate_only_inside_the_simulation_distance() {
                 .get("powered")
                 .cloned()
         };
-        assert_eq!(powered(game, 40).as_deref(), Some("true"));
-        assert_eq!(powered(game, 136).as_deref(), Some("false"));
+        for _ in 0..3 {
+            game.tick_blocks().unwrap();
+            assert_eq!(powered(game, 40).as_deref(), Some("true"));
+            assert_eq!(powered(game, 44).as_deref(), Some("true"));
+            assert_eq!(powered(game, 136).as_deref(), Some("false"));
+        }
     });
 }

@@ -31,16 +31,8 @@ impl Hub {
         play::SpawnInfo {
             dimension_type: self.dimension_type,
             dimension: self.config.dimension.clone(),
-            seed: horizon_core::biome::obfuscate_seed(
-                self.config
-                    .level_seeds
-                    .get(&self.config.dimension)
-                    .copied()
-                    .unwrap_or(self.config.seed),
-            ),
             game_type: g.game_mode,
             previous_game_type: None,
-            debug: self.debug_world,
             flat: self.flat_world,
             // Player.getLastDeathLocation.
             last_death: g

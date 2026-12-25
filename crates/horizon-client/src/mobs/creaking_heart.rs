@@ -1133,7 +1133,6 @@ mod tests {
             others: &[],
             live_mobs: None,
             dragon: None,
-            armor_stands: &[],
             leash_boats: &[],
             who_lookup: None,
             foreign: None,

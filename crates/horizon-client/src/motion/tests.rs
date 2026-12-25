@@ -836,6 +836,16 @@ fn a_passenger_in_powder_snow_freezes_and_thaws() {
         assert!(!player.in_powder_snow);
         assert_eq!(player.ticks_frozen, expected);
     }
+    // The Freezing effect holds the frost out of powder snow
+    // (`hasEffect(MobEffects.FREEZING)` in LivingEntity.aiStep).
+    player.status.freezing = true;
+    player.ticks_frozen = 10;
+    tick(&mut player, &mut scene);
+    assert_eq!(player.ticks_frozen, 10);
+    player.status.freezing = false;
+    tick(&mut player, &mut scene);
+    assert_eq!(player.ticks_frozen, 8);
+    player.ticks_frozen = 0;
     // What cannot freeze (a freeze-immune player) takes no frost in it.
     player.position = in_snow;
     player.old_position = in_snow;
@@ -3271,7 +3281,10 @@ fn a_glide_in_lava_travels_like_a_glide() {
         health: &resources.health,
     };
     w.fluid_base_tick().unwrap();
-    assert!(w.player.is_in_lava(), "the scene lava must reach the player");
+    assert!(
+        w.player.is_in_lava(),
+        "the scene lava must reach the player"
+    );
     w.player_travel(Vec3::ZERO).unwrap();
     assert!(w.player.fall_flying);
     // The same bits a_glide_tick_matches_vanilla_to_the_bit expects in air.

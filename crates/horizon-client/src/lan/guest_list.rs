@@ -2,8 +2,8 @@
 use super::guest::Guest;
 use crate::fast_hash::FxHashMap;
 use std::ops::Deref;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::{Mutex, OnceLock};
 
 /// Layout stamps are unique across lists, so a reader never takes one list's stamp for another's.
 static LAYOUTS: AtomicU64 = AtomicU64::new(1);
@@ -37,6 +37,8 @@ impl Written {
 pub struct GuestList {
     rows: Vec<Guest>,
     simulation: Vec<usize>,
+    /// Simulation rows with positional menus at the last level borrow.
+    block_menus: OnceLock<Vec<usize>>,
     connections: FxHashMap<u32, usize>,
     identities: FxHashMap<(u128, u32), usize>,
     uuids: FxHashMap<u128, usize>,
@@ -45,6 +47,8 @@ pub struct GuestList {
         fn(&str) -> mod_api::DimensionKey,
     )>,
     layout: AtomicU64,
+    writes: u64,
+    horizontal_moves: u64,
     has_written: AtomicBool,
     written: Mutex<Written>,
 }
@@ -53,11 +57,14 @@ impl Default for GuestList {
         Self {
             rows: Vec::new(),
             simulation: Vec::new(),
+            block_menus: OnceLock::new(),
             connections: FxHashMap::default(),
             identities: FxHashMap::default(),
             uuids: FxHashMap::default(),
             residency: None,
             layout: AtomicU64::new(LAYOUTS.fetch_add(1, Ordering::Relaxed)),
+            writes: 0,
+            horizontal_moves: 0,
             has_written: AtomicBool::new(false),
             written: Mutex::default(),
         }
@@ -65,6 +72,7 @@ impl Default for GuestList {
 }
 impl GuestList {
     fn mark_written(&mut self, index: usize) {
+        self.writes = self.writes.wrapping_add(1);
         self.written
             .get_mut()
             .unwrap_or_else(std::sync::PoisonError::into_inner)
@@ -72,6 +80,7 @@ impl GuestList {
         self.has_written.store(true, Ordering::Release);
     }
     fn reset_written(&mut self) {
+        self.block_menus.take();
         self.layout
             .store(LAYOUTS.fetch_add(1, Ordering::Relaxed), Ordering::Release);
         self.written
@@ -84,6 +93,15 @@ impl GuestList {
     /// switch kind: a copy of them taken at one stamp stays row for row valid until it changes.
     pub fn layout(&self) -> u64 {
         self.layout.load(Ordering::Acquire)
+    }
+    /// Validates a read-only player snapshot without consuming the dirty
+    /// list used by collision tracking. Even an edit that unwinds invalidates it.
+    pub fn snapshot_stamp(&self) -> (u64, u64) {
+        (self.layout(), self.writes)
+    }
+    /// Horizontal spatial indexes read all other fields from the live row.
+    pub fn horizontal_stamp(&self) -> (u64, u64) {
+        (self.layout(), self.horizontal_moves)
     }
     /// Hands `f` each simulation row (its place among them, and the guest) written through
     /// this list since the last call, once each. The writes that can change a row's position,
@@ -173,6 +191,9 @@ impl GuestList {
     /// not scan the collection or rebuild its indexes.
     pub fn update<T>(&mut self, index: usize, update: impl FnOnce(&mut Guest) -> T) -> T {
         self.mark_written(index);
+        // This is the only mutable loan of a whole row. Invalidate before
+        // handing it out so even a panic cannot leave a stale opener.
+        self.block_menus.take();
         let before = index_fields(&self.rows[index]);
         let registration = self.rows[index].attachments.registration();
         let dimension = self
@@ -180,9 +201,11 @@ impl GuestList {
             .as_ref()
             .map(|(_, key)| key(&self.rows[index].dimension));
         let released = self.rows[index].released;
+        let [x, _, z] = self.rows[index].position;
         let edit = Edit {
             list: self,
             index,
+            xz: [x, z],
             before,
             registration,
             dimension,
@@ -363,6 +386,20 @@ impl GuestList {
     pub fn simulation_iter(&self) -> impl Iterator<Item = &Guest> {
         self.simulation_indexed_iter().map(|(_, guest)| guest)
     }
+    /// Consecutive level borrows share one scan in join order. Most player
+    /// updates never request this list, so no menu reads are needed there.
+    /// Each borrow still checks the current dimension and spectator state.
+    pub fn block_menu_iter(&self) -> impl Iterator<Item = &Guest> {
+        self.block_menus
+            .get_or_init(|| {
+                self.simulation_indexed_iter()
+                    .filter(|(_, g)| g.menu.as_ref().is_some_and(|m| m.pos.is_some()))
+                    .map(|(index, _)| index)
+                    .collect()
+            })
+            .iter()
+            .map(|&index| &self.rows[index])
+    }
     /// Material players and their collection indexes, without visiting connectionless actors.
     pub fn simulation_indexed_iter(&self) -> impl Iterator<Item = (usize, &Guest)> {
         self.simulation
@@ -492,6 +529,7 @@ impl Drop for Reindex<'_> {
 struct Edit<'a> {
     list: &'a mut GuestList,
     index: usize,
+    xz: [f64; 2],
     before: (u32, u128, i32, bool),
     registration: Option<horizon_mod_runtime::attachments::AttachmentRegistration>,
     dimension: Option<mod_api::DimensionKey>,
@@ -507,6 +545,10 @@ fn index_fields(guest: &Guest) -> (u32, u128, i32, bool) {
 }
 impl Drop for Edit<'_> {
     fn drop(&mut self) {
+        let [x, _, z] = self.list.rows[self.index].position;
+        if self.xz != [x, z] {
+            self.list.horizontal_moves = self.list.horizontal_moves.wrapping_add(1);
+        }
         if let Some(old) = &self.registration
             && !self.list.rows[self.index]
                 .attachments
@@ -606,8 +648,12 @@ mod tests {
         assert!(seen.is_empty());
 
         let layout_before = list.layout();
+        let positions = list.horizontal_stamp();
+        let snapshot = list.snapshot_stamp();
         list.update(0, |g| g.position[0] += 1.0);
         assert_eq!(list.layout(), layout_before);
+        assert_ne!(list.horizontal_stamp(), positions);
+        assert_ne!(list.snapshot_stamp(), snapshot);
         list.drain_written(|place, g| seen.push((place, g.conn)));
         assert_eq!(seen.len(), 1);
         seen.clear();

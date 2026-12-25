@@ -245,7 +245,7 @@ impl Game<'_> {
     fn guest_position_or(&self, conn: u32, fallback: [f64; 3]) -> [f64; 3] {
         self.lan
             .as_ref()
-            .and_then(|h| h.hub.guests.iter().find(|g| g.conn == conn))
+            .and_then(|h| h.hub.guest(conn))
             .map_or(fallback, |g| g.position)
     }
 }
@@ -738,13 +738,10 @@ impl Game<'_> {
         } else {
             Vec3::new(first_good[0], first_good[1], first_good[2])
         };
-        let (end_portal, gateway) = horizon_client::end_gateway::end_portals_inside(
-            from,
-            at,
-            WIDTH,
-            HEIGHT,
-            |p| self.block_name([p.x, p.y, p.z]),
-        );
+        let (end_portal, gateway) =
+            horizon_client::end_gateway::end_portals_inside(from, at, WIDTH, HEIGHT, |p| {
+                self.block_name([p.x, p.y, p.z])
+            });
         let gateway = gateway.map(|p| [p.x, p.y, p.z]);
         if end_portal && !riding {
             // EndPortalBlock.entityInside: the first exit from the End shows the credits.
@@ -934,7 +931,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_mut() else {
             return;
         };
-        let Some(i) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(i) = host.hub.guests.connection_index(conn) else {
             return;
         };
         if target != self.dim {
@@ -1174,7 +1171,7 @@ impl Game<'_> {
         let Some(i) = self
             .lan
             .as_ref()
-            .and_then(|host| host.hub.guests.iter().position(|g| g.conn == conn))
+            .and_then(|host| host.hub.guests.connection_index(conn))
         else {
             return;
         };

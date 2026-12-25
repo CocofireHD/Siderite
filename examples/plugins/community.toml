@@ -1,0 +1,27 @@
+api = 1
+id = "community"
+version = "1.0.0"
+priority = 10
+
+[[chat]]
+prefix = "!help"
+cancel = true
+reply = "Ask a moderator for help."
+
+[[chat]]
+format = "[Community] {text}"
+
+[[events]]
+on = "advancement"
+value = "minecraft:story/mine_diamond"
+action.broadcast = "{player} found diamonds!"
+
+[[events]]
+on = "dimension"
+value = "minecraft:the_end"
+action.reply = "Watch your step, {player}."
+
+[[events]]
+on = "level"
+value = "30"
+action.action_bar = "Level {value}! Time to enchant."

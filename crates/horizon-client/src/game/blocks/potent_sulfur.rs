@@ -4,7 +4,7 @@
 //! its next change of state and push the entities an eruption throws up. The
 //! client's draw the gas clouds and the eruption's plume, play its sound and
 //! push the local player, who moves on its own client and not on the server.
-use super::{Game, potions::mob_effect_id};
+use super::{Game, dragon::FightWho, potions::mob_effect_id};
 use horizon_client::{
     Result,
     block_entities::Pos,
@@ -30,6 +30,16 @@ use horizon_world::{level::flags, registry::BlockStateId};
 #[derive(Default)]
 pub(super) struct PassMobs {
     grid: Option<(ListStamp, SeenGrid)>,
+    guests: Option<GasTargets>,
+}
+
+/// One block entity pass can contain many simultaneous gas sources.
+/// Cache only geometry, in join order. An earlier effect callback can
+/// move a guest, so revalidate before looking up the next source.
+struct GasTargets {
+    stamp: (u64, u64),
+    dimension: String,
+    bounds: Vec<(FightWho, Aabb)>,
 }
 impl PassMobs {
     /// The list was written without moving, adding or removing a mob.
@@ -164,6 +174,46 @@ impl Game<'_> {
         Ok(())
     }
 
+    /// Gather the players before any effect callback can change the next target.
+    fn gas_targets(&mut self, area: Aabb) -> Vec<FightWho> {
+        // Keep the full visibility callbacks when a dragon is present.
+        if self.dragon.is_none()
+            && self.player.is_none()
+            && self.lan_acting.is_none()
+            && let (Some(pass), Some(host)) = (&mut self.pass_mobs, &self.lan)
+        {
+            let hub = &host.hub;
+            let stamp = hub.guests.snapshot_stamp();
+            if pass.guests.as_ref().is_none_or(|snapshot| {
+                snapshot.stamp != stamp || snapshot.dimension != hub.config.dimension
+            }) {
+                pass.guests = Some(GasTargets {
+                    stamp,
+                    dimension: hub.config.dimension.to_string(),
+                    bounds: hub
+                        .guests
+                        .iter()
+                        .filter(|g| hub.here(g) && g.loaded && !g.dead)
+                        .map(|g| (FightWho::Guest(g.conn), super::lan_mobs::guest_bounds(g)))
+                        .collect(),
+                });
+            }
+            return pass
+                .guests
+                .as_ref()
+                .unwrap()
+                .bounds
+                .iter()
+                .filter_map(|(who, bounds)| bounds.intersects(area).then_some(*who))
+                .collect();
+        }
+        self.fight_players()
+            .into_iter()
+            .filter(|p| p.alive && p.bounds.intersects(area))
+            .map(|p| p.who)
+            .collect()
+    }
+
     /// `PotentSulfurBlockEntity.SERVER_NAUSEA_EFFECT_TICKER`: every 10 ticks,
     /// the living entities near the source block that its gas reaches (at
     /// their eyes) get nausea for 4 seconds.
@@ -175,12 +225,8 @@ impl Game<'_> {
             return;
         };
         let area = nearby_living_area(source);
-        for player in self
-            .fight_players()
-            .into_iter()
-            .filter(|p| p.alive && p.bounds.intersects(area))
-        {
-            self.as_fight_player(player.who, |g| g.apply_nausea_effect_to_player(source));
+        for who in self.gas_targets(area) {
+            self.as_fight_player(who, |g| g.apply_nausea_effect_to_player(source));
         }
         let mut near = Vec::new();
         if !self.mobs_in_pass(area, &mut near) {
@@ -600,6 +646,33 @@ mod pass_tests {
     use super::*;
     use horizon_core::random::LegacyRandom;
 
+    #[test]
+    #[ignore = "daily"]
+    fn successive_gas_sources_see_teleports_and_deaths_in_join_order() {
+        crate::game::native_guest_turn_tests::with_guests(|game| {
+            game.player = None;
+            game.pass_mobs = Some(PassMobs::default());
+            let hub = &mut game.lan.as_mut().unwrap().hub;
+            let dimension = hub.config.dimension.clone();
+            hub.guests.update_all(|g| {
+                g.dimension = dimension.clone();
+                g.loaded = true;
+            });
+            let here = nearby_living_area([3, 64, 5]);
+            let there = nearby_living_area([35, 64, 5]);
+            assert_eq!(
+                game.gas_targets(here),
+                [FightWho::Guest(12), FightWho::Guest(13)]
+            );
+            assert!(game.gas_targets(there).is_empty());
+            let guests = &mut game.lan.as_mut().unwrap().hub.guests;
+            guests.update(0, |g| g.position[0] += 32.0);
+            guests.update(1, |g| g.dead = true);
+            assert!(game.gas_targets(here).is_empty());
+            assert_eq!(game.gas_targets(there), [FightWho::Guest(12)]);
+        });
+    }
+
     /// The mobs whose box meets `area`, by walking them all.
     fn scan(game: &Game<'_>, area: Aabb) -> Vec<u32> {
         (0..game.mobs.len() as u32)
@@ -668,7 +741,7 @@ mod pass_tests {
             game.mobs
                 .push(Mob::new(2, kind.clone(), Vec3::new(65.5, 64.0, 1.5), 0.0));
             // The six-block-wide nausea query, expanded by the zombie's width
-            // plus SeenGrid's margin, spans 3 x 3 four-block grid columns.
+            // plus SeenGrid's margin, spans a few eight-block grid columns.
             // Populate distinct distant columns so candidates uses the grid
             // rather than its small-population scan fallback. Keep mob 2 in slot 1.
             for i in 0..64u32 {

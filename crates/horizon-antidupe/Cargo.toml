@@ -1,0 +1,21 @@
+[package]
+name = "horizon-antidupe"
+version = "0.1.3"
+edition.workspace = true
+license.workspace = true
+rust-version.workspace = true
+description = "The dedicated server's opt-in item provenance ledger"
+
+[dependencies]
+horizon-core = { path = "../horizon-core" }
+serde = { version = "1", features = ["derive"] }
+toml = "1.1"
+crc32fast = "1"
+sha2 = "0.10.9"
+log = "0.4"
+
+[target.'cfg(windows)'.dependencies]
+tempfile = "3.27.0"
+
+[lints]
+workspace = true

@@ -1,7 +1,11 @@
 //! Trial spawners in the game: `TrialSpawner.tickServer` for every trial
 //! spawner (`mobs::trial_spawner`), the block's state as it changes, the mobs
 //! it adds and the rewards it ejects.
-use super::{Game, natural_spawning::GameLevel, spawner::Planned};
+use super::{
+    Game,
+    natural_spawning::{GameLevel, SpawnPlayers},
+    spawner::Planned,
+};
 use horizon_client::{
     Result,
     containers::BlockEntity,
@@ -105,7 +109,11 @@ impl TrialSpawnerLevel for GameLevel<'_, '_> {
 impl Game<'_> {
     /// The server tick of the trial spawner at `key`. Its client tick comes
     /// after every block entity's.
-    pub(super) fn tick_trial_spawner(&mut self, key: Pos) -> Result<()> {
+    pub(super) fn tick_trial_spawner(
+        &mut self,
+        key: Pos,
+        players: Option<&SpawnPlayers>,
+    ) -> Result<()> {
         let Some((current, ominous)) = self.trial_spawner_block(key) else {
             return Ok(());
         };
@@ -114,7 +122,7 @@ impl Game<'_> {
         else {
             return Ok(());
         };
-        let result = self.server_tick_trial_spawner(key, &mut spawner, current, ominous);
+        let result = self.server_tick_trial_spawner(key, &mut spawner, current, ominous, players);
         self.world
             .block_entities
             .put(lease, BlockEntity::TrialSpawner(spawner));
@@ -175,6 +183,7 @@ impl Game<'_> {
         spawner: &mut TrialSpawner,
         current: TrialState,
         ominous: bool,
+        players: Option<&SpawnPlayers>,
     ) -> Result<()> {
         let pos = [key.0, key.1, key.2];
         let mut random = std::mem::replace(
@@ -191,7 +200,10 @@ impl Game<'_> {
         let mut ejected: Vec<(ItemStack, [f64; 3])> = Vec::new();
         let extras: (Vec<Mob>, Vec<(u32, u32)>);
         let next = {
-            let mut level = self.natural_level();
+            let mut level = match players {
+                Some(players) => self.natural_level_for(players.clone()),
+                None => self.natural_level(),
+            };
             level.spawner = Some(mod_api::Spawner::Trial {
                 pos: mod_api::BlockPos::new(key.0, key.1, key.2),
             });

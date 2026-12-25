@@ -51,14 +51,20 @@ fn health(game: &Game<'_>) -> f32 {
 #[ignore = "daily"]
 fn the_sting_event_goes_out_once_per_accepted_hit() {
     with_fish(false, |g| {
-        g.touch_pufferfish();
+        let mut candidates = None;
+        let index = g.mobs.len() - 1;
+        g.mobs[index].extra.size = 0;
+        g.touch_pufferfish_indexed(&mut candidates);
+        assert_eq!(health(g), 20.0);
+        g.mobs[index].extra.size = 2;
+        g.touch_pufferfish_indexed(&mut candidates);
         assert_eq!(health(g), 17.0, "1 + PuffState 2 of damage landed");
         assert_eq!(stings(g), vec![(9, 0.0)], "PUFFER_FISH_STING, parameter 0");
         let poison = g.potions.effects.get("poison").expect("poisoned");
         assert_eq!((poison.duration, poison.amplifier), (120, 0));
         // A second touch inside the hurt cooldown is refused (`hurtServer` is
         // false): no damage and no event.
-        g.touch_pufferfish();
+        g.touch_pufferfish_indexed(&mut candidates);
         assert_eq!(health(g), 17.0, "the cooldown refused the second hit");
         assert_eq!(stings(g).len(), 1, "a refused hit sends nothing");
     });

@@ -125,6 +125,35 @@ pub(super) struct DyingDrops<'a> {
     pub(super) source: Option<HurtSource<'a>>,
     /// Whether a player hurt it within 100 ticks.
     pub(super) recently_hit: bool,
+    pub(super) mint: Option<MobMint>,
+}
+
+pub(super) struct MobMint {
+    actor: horizon_core::provenance::Actor,
+    transfers: std::cell::RefCell<Vec<ItemStack>>,
+}
+
+impl MobMint {
+    fn report(&self, game: &Game<'_>, stack: &mut ItemStack, pos: [f64; 3]) {
+        let mut remaining = stack.count;
+        for old in self.transfers.borrow_mut().iter_mut() {
+            if remaining == 0 {
+                break;
+            }
+            if old.same_item_same_components(stack) {
+                let moved = remaining.min(old.count);
+                old.count -= moved;
+                remaining -= moved;
+            }
+        }
+        let pos = pos.map(|coordinate| coordinate.floor() as i32);
+        let source = horizon_core::provenance::MintSource::MobDrop;
+        if remaining == stack.count {
+            game.provenance_minted([stack], source, self.actor, pos);
+        } else if remaining != 0 {
+            game.provenance_minted_count_by(stack, remaining, source, self.actor, pos);
+        }
+    }
 }
 
 /// A sound a native mod queued, sent when the host is free.
@@ -1205,12 +1234,13 @@ impl Game<'_> {
             .into_iter()
             .filter(|k| self.world.chunks.get(k).is_some_and(|c| c.fresh && c.lit))
             .collect();
+        let mut players = None;
         for key in fresh {
             self.world.chunks.mutate_chunk(key, |c| {
                 Arc::make_mut(c).fresh = false;
             });
             self.world.chunks.remove_fresh(&key);
-            self.spawn_generation_creatures(key.0, key.1);
+            self.spawn_generation_creatures(key.0, key.1, &mut players);
         }
     }
     /// Advance every mob one tick, then apply their events.
@@ -1234,6 +1264,32 @@ impl Game<'_> {
         let levels = self.tickets.levels();
         move |x, z| levels.entity_ticking_at(x, z)
     }
+    // Refresh onClimbable before taking the snapshot other mobs push
+    // against. Native IsLadder callbacks must stay on the owning thread.
+    fn prepare_creature_views(&mut self, uuid: Option<[i32; 4]>, snapshot: &mut Vec<Seen>) {
+        #[cfg(feature = "upstream-parallel-mobs")]
+        if self.mobs.len() >= 256
+            && horizon_client::parallel::lanes() > 1
+            && option_env!("HORIZON_MOB_TURN") != Some("hooked")
+            && mod_api::__private::mods().is_empty()
+            && !mod_api::__private::has_scoped_hook(mod_api::HookId::IsLadder)
+        {
+            self.prepare_mobs(uuid, snapshot);
+            return;
+        }
+        let climbing: Vec<_> = {
+            let w = self.mob_world_base(&[]);
+            self.mobs.iter().map(|m| m.climbable_value(&w)).collect()
+        };
+        for (m, (climbing, key)) in self.mobs.iter_mut().zip(climbing) {
+            m.on_climbable = climbing;
+            if let Some(key) = key {
+                m.climbable_key = key;
+            }
+        }
+        snapshot.extend(self.mobs.iter().map(|m| seen(m, uuid, self.items())));
+    }
+
     /// The entity phase of `tick_creatures`: every mob's tick, deaths, and the
     /// projectiles and effects that follow from them.
     pub(super) fn tick_creature_entities(&mut self) -> Result<()> {
@@ -1302,23 +1358,8 @@ impl Game<'_> {
         }
         self.init_sulfur_attribute_maps();
         let uuid = self.level.player_uuid;
-        // LivingEntity.isPushable reads onClimbable live; a mob's cached one
-        // is only refreshed by its own push step, so one that has not ticked
-        // yet (the first tick after a load, a fresh spawn) or has moved since
-        // would be pushed out of a ladder or scaffolding. Refreshed here, from
-        // where each mob stands now, before the snapshot others push it by.
-        let climbing: Vec<(bool, Option<([i32; 3], u32, u32, bool)>)> = {
-            let w = self.mob_world_base(&[]);
-            self.mobs.iter().map(|m| m.climbable_value(&w)).collect()
-        };
-        for (m, (climbing, key)) in self.mobs.iter_mut().zip(climbing) {
-            m.on_climbable = climbing;
-            if let Some(key) = key {
-                m.climbable_key = key;
-            }
-        }
         let mut snapshot = std::mem::take(&mut self.creatures.seen_buf);
-        snapshot.extend(self.mobs.iter().map(|m| seen(m, uuid, self.items())));
+        self.prepare_creature_views(uuid, &mut snapshot);
         let mut events = std::mem::take(&mut self.creatures.event_buf);
         events.clear();
         let passenger_objects = self.retained_passenger_snapshot(uuid);
@@ -1851,7 +1892,10 @@ impl Game<'_> {
         mut velocity: impl FnMut(&mut Self) -> Option<[f64; 3]>,
     ) {
         let Some(source) = &dying.source else {
-            for (stack, position, age) in stacks {
+            for (mut stack, position, age) in stacks {
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut stack, position);
+                }
                 let mut random = super::spill::prepare_item_random(None);
                 random.state.age = age;
                 let motion = velocity(self).unwrap_or(random.velocity);
@@ -1912,9 +1956,12 @@ impl Game<'_> {
         if cancel {
             return;
         }
-        for drop in drops {
+        for mut drop in drops {
             if drop.stack.count > 0 && &*drop.stack.item != "minecraft:air" {
-                self.add_item_drop(drop);
+                if let Some(mint) = &dying.mint {
+                    mint.report(self, &mut drop.stack, drop.position);
+                }
+                self.spawn_prepared_drop(drop);
             }
         }
     }
@@ -2364,13 +2411,10 @@ impl Game<'_> {
                 MobEvent::Sound(name, at, volume, pitch) => {
                     self.audio.play(&full_id(name), Some(at), volume, pitch)
                 }
-                MobEvent::SourcedSound(name, source, at, volume, pitch) => self.audio.play_on(
-                    source.index(),
-                    &full_id(name),
-                    Some(at),
-                    volume,
-                    pitch,
-                ),
+                MobEvent::SourcedSound(name, source, at, volume, pitch) => {
+                    self.audio
+                        .play_on(source.index(), &full_id(name), Some(at), volume, pitch)
+                }
                 MobEvent::ProfessionWorkSound(name, at, volume, pitch) => {
                     self.audio.play(&name, Some(at), volume, pitch)
                 }
@@ -2409,6 +2453,20 @@ impl Game<'_> {
                         let pitch = (r.next_float() - r.next_float()) * spread + 1.0;
                         self.audio.play(&full_id(sound), Some(at), volume, pitch)
                     }
+                }
+                MobEvent::LevelEventSoundUniform {
+                    sound,
+                    at,
+                    volume,
+                    scale,
+                    base,
+                } => {
+                    // The client's own level random: nothing drawn from the server's.
+                    let mut r = horizon_core::random::LegacyRandom::new(
+                        self.world.game_time.wrapping_mul(341_873_128_712),
+                    );
+                    let pitch = r.next_float() * scale + base;
+                    self.audio.play(&full_id(sound), Some(at), volume, pitch)
                 }
                 MobEvent::SoundId(name, at, volume, pitch) => {
                     self.audio.play(&name, Some(at), volume, pitch)
@@ -3102,6 +3160,7 @@ impl Game<'_> {
                     // land apart.
                     self.spawn_item_own(
                         ItemStack {
+                            stack_id: horizon_core::provenance::StackId::NONE,
                             item,
                             count,
                             damage: 0,
@@ -4954,6 +5013,42 @@ impl Game<'_> {
             self.player_hit(&victim, "minecraft:thrown", Some(direct), amount);
         }
     }
+    /// `ThrowableBallProjectile.onHitEntity` for a snowball, an ice ball or a mod's
+    /// copy of the snowball (`kind`): `amount` of thrown damage, and a mob it hurt
+    /// for more than 0 runs its post-attack effects. A boat or minecart is shaken
+    /// even by 0 (`VehicleEntity.hurtServer`).
+    fn ball_hit_entity(
+        &mut self,
+        p: &Projectile,
+        hit: Hit,
+        kind: &str,
+        amount: f32,
+        source: Damage,
+        aim: Option<horizon_client::mobs::Aim>,
+    ) {
+        match hit {
+            Hit::Entity {
+                who: Who::Mob(id), ..
+            } => {
+                if !self.mobs.iter().any(|m| m.id == id) {
+                    self.hurt_vehicle(p, id, amount);
+                } else if self.damage_projectile_with_weapon(p, id, amount, source, aim) {
+                    self.thrown_hurt_mob(p, id, kind, amount);
+                    if amount > 0.0 {
+                        self.shot_post_attack(p, Who::Mob(id), kind, "minecraft:thrown");
+                    }
+                }
+            }
+            // Player.hurtServer observes invulnerability before refusing 0 damage.
+            Hit::Entity {
+                who: Who::Player, ..
+            } => {
+                let from = [p.previous.x, p.previous.y, p.previous.z];
+                self.mob_hits_player(amount, from, "minecraft:thrown");
+            }
+            Hit::None | Hit::Block { .. } => {}
+        }
+    }
     /// `projectile_hit` for a projectile the guest `conn` shot, run as them;
     /// as the host's when they have left.
     fn guest_projectile_hit(&mut self, conn: u32, p: &Projectile, hit: Hit) -> Result<()> {
@@ -5111,6 +5206,7 @@ impl Game<'_> {
             ProjectileKind::Arrow { .. }
                 | ProjectileKind::Trident
                 | ProjectileKind::Snowball
+                | ProjectileKind::IceBall
                 | ProjectileKind::Thrown(_)
                 | ProjectileKind::Egg
                 | ProjectileKind::SmallFireball
@@ -5536,6 +5632,7 @@ impl Game<'_> {
             let amount = match p.kind {
                 ProjectileKind::SmallFireball => 5.0,
                 ProjectileKind::LargeFireball { .. } => 6.0,
+                ProjectileKind::IceBall => p.ice_ball_damage(),
                 ProjectileKind::Thrown(t) => t.damage,
                 _ => 0.0,
             };
@@ -5557,6 +5654,7 @@ impl Game<'_> {
                 ProjectileKind::EnderPearl
                     | ProjectileKind::Egg
                     | ProjectileKind::Snowball
+                    | ProjectileKind::IceBall
                     | ProjectileKind::Thrown(_)
                     | ProjectileKind::LargeFireball { .. }
             ) {
@@ -5756,7 +5854,11 @@ impl Game<'_> {
                                 let victim = self.mob_entity(m);
                                 let weapon =
                                     p.arrow.as_ref().and_then(|a| a.fired_from_weapon.as_ref());
-                                match arrow.arrow.as_mut().and_then(|a| a.pierced_and_killed.as_mut()) {
+                                match arrow
+                                    .arrow
+                                    .as_mut()
+                                    .and_then(|a| a.pierced_and_killed.as_mut())
+                                {
                                     Some(list) => {
                                         if killed {
                                             list.push(victim);
@@ -5764,7 +5866,9 @@ impl Game<'_> {
                                         let victims = list.clone();
                                         self.trigger_killed_by_arrow(&victims, weapon);
                                     }
-                                    None if killed => self.trigger_killed_by_arrow(&[victim], weapon),
+                                    None if killed => {
+                                        self.trigger_killed_by_arrow(&[victim], weapon)
+                                    }
                                     None => {}
                                 }
                             }
@@ -5891,88 +5995,28 @@ impl Game<'_> {
             // AbstractArrow.onHitBlock plays its sound itself (ArrowEvent).
             (ProjectileKind::Arrow { .. }, Hit::Block { .. }) => {}
             (ProjectileKind::Snowball, hit) => {
-                if let Hit::Entity {
-                    who: Who::Player, ..
-                } = hit
-                {
-                    self.mob_hits_player(
-                        0.0,
-                        [p.previous.x, p.previous.y, p.previous.z],
-                        "minecraft:thrown",
-                    );
-                } else if let Hit::Entity {
-                    who: Who::Mob(id), ..
-                } = hit
-                    && let Some(m) = self.mobs.iter_mut().find(|m| m.id == id)
-                {
-                    // Snowball.onHitEntity: 3 damage to blazes, 0 otherwise.
-                    let amount = if m.species() == Species::Blaze {
-                        3.0
-                    } else {
-                        0.0
-                    };
-                    if m.damage_projectile(
-                        crate::game::entity::damage_level_of!(self, scoped),
-                        amount,
-                        source,
-                        aim,
-                        [p.velocity.x, p.velocity.z],
-                    ) {
-                        self.thrown_hurt_mob(p, id, "minecraft:snowball", amount);
-                    }
-                } else if let Hit::Entity {
-                    who: Who::Mob(id), ..
-                } = hit
-                {
-                    // Snowball.onHitEntity: 0 damage, which still shakes a
-                    // boat or minecart (VehicleEntity.hurtServer).
-                    self.hurt_vehicle(p, id, 0.0);
-                }
+                // Snowball.getDamage: 3 to blazes, 0 otherwise.
+                let blaze = matches!(hit, Hit::Entity { who: Who::Mob(id), .. }
+                    if self.mobs.iter().any(|m| m.id == id && m.species() == Species::Blaze));
+                let amount = if blaze { 3.0 } else { 0.0 };
+                self.ball_hit_entity(p, hit, "minecraft:snowball", amount, source, aim);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, "minecraft:snowball");
             }
+            // IceBall.getDamage: ceil(speed * 1.3).
+            (ProjectileKind::IceBall, hit) => {
+                let amount = p.ice_ball_damage();
+                self.ball_hit_entity(p, hit, "minecraft:ice_ball", amount, source, aim);
+                self.thrown_break_event(p.id, atp);
+                self.item_burst(atp, "minecraft:ice_ball");
+                // ThrowableBallProjectile.onHit after onHitEntity: the break sound.
+                let pitch = 0.4 / (self.world.random.next_float() * 0.4 + 0.8);
+                self.audio
+                    .play("minecraft:entity.ice_ball.break", Some(atp), 0.5, pitch);
+            }
             // a mod's copy of Snowball: its damage to anything it hits.
             (ProjectileKind::Thrown(t), hit) => {
-                match hit {
-                    Hit::Entity {
-                        who: Who::Mob(id), ..
-                    } => {
-                        let push = [p.velocity.x, p.velocity.z];
-                        let hurt = self.mobs.iter_mut().find(|m| m.id == id).is_some_and(|m| {
-                            m.damage_projectile(
-                                crate::game::entity::damage_level_of!(self, scoped),
-                                t.damage,
-                                source,
-                                aim,
-                                push,
-                            )
-                        });
-                        if hurt {
-                            self.player_hurt_mob(p, id);
-                        }
-                        // LivingEntity.hurtServer: PLAYER_HURT_ENTITY.
-                        if hurt
-                            && p.owner == Some(Who::Player)
-                            && let Some(m) = self.mobs.iter().find(|m| m.id == id)
-                        {
-                            let victim = self.mob_entity(m);
-                            let direct = horizon_client::advancements::EntityView {
-                                kind: t.id.into(),
-                                position: [p.position.x, p.position.y, p.position.z],
-                                ..Default::default()
-                            };
-                            self.player_hit(&victim, "minecraft:thrown", Some(direct), t.damage);
-                        }
-                    }
-                    // Player.hurtServer observes invulnerability before refusing 0 damage.
-                    Hit::Entity {
-                        who: Who::Player, ..
-                    } => {
-                        let from = [p.previous.x, p.previous.y, p.previous.z];
-                        self.mob_hits_player(t.damage, from, "minecraft:thrown");
-                    }
-                    _ => {}
-                }
+                self.ball_hit_entity(p, hit, t.id, t.damage, source, aim);
                 self.thrown_break_event(p.id, atp);
                 self.item_burst(atp, t.item);
             }
@@ -6113,7 +6157,10 @@ impl Game<'_> {
                         self.spawn_mob_raw("minecraft:endermite", [from.x, from.y, from.z], false);
                     }
                     // ServerPlayer.teleport: removeVehicle before the placement.
-                    let origin = self.player.as_ref().map(|pl| [pl.position.x, pl.position.y, pl.position.z]);
+                    let origin = self
+                        .player
+                        .as_ref()
+                        .map(|pl| [pl.position.x, pl.position.y, pl.position.z]);
                     section_steps::teleport_player(self, to);
                     if let Some(origin) = origin {
                         self.acting_teleport_cause(origin, "ender_pearl");
@@ -6606,9 +6653,9 @@ impl Game<'_> {
             && let Some((bucket, sound)) = bucketable(self.mobs[index].species())
         {
             let mut filled = ItemStack::new(bucket, 1);
-            filled.extra = Some(Box::new(horizon_client::entity_nbt::bucket_components(
-                &self.mobs[index],
-            )));
+            filled.extra = Some(std::sync::Arc::new(
+                horizon_client::entity_nbt::bucket_components(&self.mobs[index]),
+            ));
             self.audio
                 .play(sound, Some(self.mobs[index].center()), 1.0, 1.0);
             self.trigger_item("minecraft:filled_bucket", &filled);
@@ -7420,6 +7467,7 @@ impl Game<'_> {
         }
         if let Some(g) = give {
             let mut stack = ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: g.into(),
                 count: 1,
                 damage: 0,
@@ -7603,6 +7651,7 @@ impl Game<'_> {
         let item = &*stack.item;
         let kind = match item {
             "minecraft:snowball" => ProjectileKind::Snowball,
+            "minecraft:ice_ball" => ProjectileKind::IceBall,
             "minecraft:egg" | "minecraft:blue_egg" | "minecraft:brown_egg" => ProjectileKind::Egg,
             "minecraft:ender_pearl" => ProjectileKind::EnderPearl,
             "minecraft:wind_charge" => {
@@ -7644,6 +7693,7 @@ impl Game<'_> {
             ProjectileKind::Snowball | ProjectileKind::Thrown(_) => {
                 "minecraft:entity.snowball.throw"
             }
+            ProjectileKind::IceBall => "minecraft:entity.ice_ball.throw",
             ProjectileKind::Egg => "minecraft:entity.egg.throw",
             _ => "minecraft:entity.ender_pearl.throw",
         };
@@ -8907,6 +8957,7 @@ fn to_loot(stack: &ItemStack) -> horizon_world::loot::LootStack {
 /// A generated loot stack as a Horizon item stack.
 pub(super) fn from_loot(stack: &horizon_world::loot::LootStack) -> ItemStack {
     let mut item = ItemStack {
+        stack_id: horizon_core::provenance::StackId::NONE,
         item: Arc::from(stack.item.as_str()),
         count: stack.count.max(1) as u32,
         damage: stack.damage.max(0) as u32,
@@ -9198,9 +9249,7 @@ mod local_sound_event_tests {
             Some(&1)
         );
         assert_eq!(
-            game.audio
-                .heard
-                .get("minecraft:block.amethyst_block.chime"),
+            game.audio.heard.get("minecraft:block.amethyst_block.chime"),
             Some(&1)
         );
         let shared = game.audio.capture.as_ref().unwrap();
@@ -10033,7 +10082,7 @@ mod knockback_tests {
     /// knockback resistance and the motion changes; a mod's strength or
     /// direction pushes, a cancel pushes nothing, and without a mod in the way
     /// the push is vanilla's. Needs the prepared data in
-    /// `.local/horizon-client/26.3`; skipped without it.
+    /// `.local/horizon-client/26.4`; skipped without it.
     #[test]
     fn the_native_knockback_hook_changes_or_cancels_a_players_push() {
         let root = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))

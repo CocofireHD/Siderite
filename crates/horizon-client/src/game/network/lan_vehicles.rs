@@ -41,10 +41,7 @@ pub(super) fn input_keys(flags: u8) -> Keys {
 /// whose `travelFlying` has no gravity either (a happy ghast, ridden or
 /// standing still in the air).
 fn mount_floating(gravity: f64, no_gravity: bool, flying: bool) -> (f64, bool) {
-    (
-        if no_gravity { 0.0 } else { gravity },
-        no_gravity || flying,
-    )
+    (if no_gravity { 0.0 } else { gravity }, no_gravity || flying)
 }
 
 fn corners(b: Aabb) -> ([f64; 3], [f64; 3]) {
@@ -242,13 +239,10 @@ impl Game<'_> {
     /// (`Entity.canAddPassenger`: a boat or minecart seats one player here).
     pub(super) fn ridden_by_guest(&self, vehicle: u32) -> bool {
         let other_guest = self.lan.as_ref().is_some_and(|h| {
-            h.hub
-                .guests
-                .iter()
-                .any(|g| {
-                    Some(g.conn) != self.lan_acting
-                        && self.guest_current_vehicle(g.conn) == Some(vehicle)
-                })
+            h.hub.guests.iter().any(|g| {
+                Some(g.conn) != self.lan_acting
+                    && self.guest_current_vehicle(g.conn) == Some(vehicle)
+            })
         });
         let host_rides = self.lan_acting.is_some() && self.host_current_vehicle() == Some(vehicle);
         other_guest || host_rides
@@ -268,7 +262,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         let g = &host.hub.guests[gi];
@@ -369,6 +363,11 @@ impl Game<'_> {
             host.hub.guests.update(gi, |g| {
                 g.previous_position = g.position;
                 g.position = at;
+                // LivingEntity.rideTick: no vehicle's rider keeps a fall, so one that
+                // boards in mid-air gets out unhurt. A rider getting out skips it.
+                if let Some(m) = g.motion.as_mut() {
+                    m.fall_distance = 0.0;
+                }
             });
         }
     }
@@ -388,7 +387,7 @@ impl Game<'_> {
     /// and its last good vehicle position is where the vehicle is.
     pub(super) fn guest_boarded(&mut self, conn: u32, before: Option<u32>) {
         let Some((gi, vehicle)) = self.lan.as_ref().and_then(|host| {
-            let gi = host.hub.guests.iter().position(|g| g.conn == conn)?;
+            let gi = host.hub.guests.connection_index(conn)?;
             let vehicle = host.hub.guests[gi].vehicle?;
             Some((gi, vehicle))
         }) else {
@@ -483,7 +482,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let Some(gi) = host.hub.guests.iter().position(|g| g.conn == conn) else {
+        let Some(gi) = host.hub.guests.connection_index(conn) else {
             return;
         };
         let [x, y, z] = p.position;
@@ -825,12 +824,7 @@ impl Game<'_> {
         let Some(host) = self.lan.as_ref() else {
             return;
         };
-        let vehicle = host
-            .hub
-            .guests
-            .iter()
-            .find(|g| g.conn == conn)
-            .and_then(|g| g.vehicle);
+        let vehicle = host.hub.guest(conn).and_then(|g| g.vehicle);
         let Some(vehicle) = vehicle.filter(|&v| self.guest_controls_vehicle(conn, v)) else {
             return;
         };
@@ -1962,8 +1956,7 @@ mod controller_tests {
         game.tick_lan_packets();
         host = game.lan.take().unwrap();
         assert_eq!(
-            host.hub.guests[0].known_movement,
-            [0.0; 3],
+            host.hub.guests[0].known_movement, [0.0; 3],
             "a client tick with no move of either has none"
         );
         game.lan = Some(host);

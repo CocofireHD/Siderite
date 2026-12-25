@@ -2919,6 +2919,7 @@ mod fire_environment_tests {
             thrower: None,
             target: None,
             stack: ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from(id),
                 count: 1,
                 damage: 0,
@@ -3225,6 +3226,7 @@ mod merge_tests {
             thrower: None,
             target: None,
             stack: ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from(id),
                 count,
                 damage: 0,
@@ -3851,6 +3853,7 @@ mod honey_slide_tests {
             thrower: None,
             target: None,
             stack: ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from("minecraft:stone"),
                 count: 1,
                 damage: 0,
@@ -4109,6 +4112,7 @@ mod slime_bounce_tests {
             thrower: None,
             target: None,
             stack: ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from("minecraft:stone"),
                 count: 1,
                 damage: 0,
@@ -5364,6 +5368,7 @@ mod dropped_item_light_tests {
             thrower: None,
             target: None,
             stack: ItemStack {
+                stack_id: horizon_core::provenance::StackId::NONE,
                 item: std::sync::Arc::from("minecraft:stone"),
                 count: 1,
                 damage: 0,

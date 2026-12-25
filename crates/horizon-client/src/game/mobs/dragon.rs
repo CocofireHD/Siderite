@@ -1407,7 +1407,7 @@ impl Game<'_> {
         data.extend(respawn_crystals_to_nbt(&f.respawn_crystals));
         let tag = Tag::compound([
             ("data", Tag::compound(data)),
-            ("DataVersion", Tag::Int(horizon_world::DATA_VERSION)),
+            ("DataVersion", Tag::Int(horizon_world::WORLD_DATA_VERSION)),
         ]);
         if horizon_client::save::write_dat(&self.fight_path(), tag).is_ok() {
             self.fight.dirty = false;
@@ -1496,11 +1496,12 @@ impl Game<'_> {
     /// player `uuid`: a mod's `living_visibility` scales it, then it clamps to
     /// 0..=10 as vanilla's does.
     fn dragon_visibility(&self, uuid: u128, visibility: f64) -> f64 {
-        let scaled = match (self.dragon.as_ref(), self.player(uuid)) {
-            (Some(d), Some(player)) => {
-                self.scaled_visibility(|_| player.entity(), d.id, visibility)
-            }
-            _ => visibility,
+        let scaled = if let Some(d) = self.dragon.as_ref()
+            && let Some(player) = self.player(uuid)
+        {
+            self.scaled_visibility(|_| player.entity(), d.id, visibility)
+        } else {
+            visibility
         };
         scaled.clamp(0.0, 10.0)
     }

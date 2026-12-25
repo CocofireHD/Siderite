@@ -188,7 +188,7 @@ impl Game<'_> {
             for crystal in level.crystals {
                 touch(crystal.bounds());
             }
-            for &(bounds, applies) in &level.trigger_hooks {
+            for &(bounds, applies) in level.trigger_hooks.iter() {
                 if applies {
                     touch(bounds);
                 }
@@ -206,14 +206,31 @@ impl Game<'_> {
             // are sorted. Once a block changes, every later one goes, as the
             // whole sorted list would.
             let key = |p: &BlockPos| (p.x, p.y, p.z);
-            scratch.sensing.clear();
-            scratch.rest.clear();
-            for pos in scratch.touched.drain(..) {
-                if b.senses_entities(level.world.block(pos.x, pos.y, pos.z)) {
-                    scratch.sensing.push(pos);
-                } else {
-                    scratch.rest.push(pos);
-                }
+            if scratch.touched.len() >= 4096 && horizon_client::parallel::lanes() > 1 {
+                let chunks = &level.world.chunks;
+                let air = level.world.air;
+                // Only the read-only classification runs on workers. Keep
+                // the input intact for the ordered fallback after a write.
+                let groups: Vec<_> = scratch.touched.chunks(256).collect();
+                scratch.sensing = horizon_client::parallel::par_map(&groups, 2, |part, out| {
+                    for &p in part.iter().copied().flatten() {
+                        let state = chunks
+                            .get_chunk(p.x >> 4, p.z >> 4)
+                            .map_or(air, |c| c.block(p.x & 15, p.y, p.z & 15));
+                        if b.senses_entities(state) {
+                            out.push(p);
+                        }
+                    }
+                });
+            } else {
+                scratch.sensing.clear();
+                scratch.sensing.extend(
+                    scratch
+                        .touched
+                        .iter()
+                        .copied()
+                        .filter(|p| b.senses_entities(level.world.block(p.x, p.y, p.z))),
+                );
             }
             scratch.sensing.sort_unstable_by_key(key);
             scratch.sensing.dedup();
@@ -231,13 +248,10 @@ impl Game<'_> {
                     level.world.chunks.membership_revision(),
                 );
                 if now != looked {
-                    scratch.later.clear();
-                    scratch.later.append(&mut scratch.rest);
-                    scratch.later.extend(scratch.sensing.drain(i..));
-                    scratch.later.retain(|p| key(p) > key(&pos));
-                    scratch.later.sort_unstable_by_key(key);
-                    scratch.later.dedup();
-                    for pos in scratch.later.drain(..) {
+                    scratch.touched.retain(|p| key(p) > key(&pos));
+                    scratch.touched.sort_unstable_by_key(key);
+                    scratch.touched.dedup();
+                    for pos in scratch.touched.drain(..) {
                         b.entity_inside(level, ticks, pos);
                     }
                     break;
@@ -302,15 +316,17 @@ impl Game<'_> {
         }
         laps.lap("tb_chunks");
         if random_ticks_on && !scratch.ticking.is_empty() {
+            // Hold the column's cache entry independently of the mutable level.
+            let mut sections = std::mem::take(&mut self.random_tick_sections);
             self.with_level(|b, level, ticks| {
                 // The masks the random ticks will read, built on helper threads first while the
                 // parallel tick is on (`HORIZON_PARALLEL_TICK`): the draws and ticks don't depend on them.
                 if horizon_client::parallel::lanes() > 1 {
                     horizon_client::spans::time("random_tick_masks", || {
                         let chunks = &level.world.chunks;
-                        level.random_tick_sections.prepare_masks(
+                        sections.prepare_masks(
                             &scratch.ticking,
-                            |key| chunks.get(&key).cloned(),
+                            |key| chunks.get(&key),
                             level.facts,
                             &|id| b.random_tick_candidate(BlockStateId(id)),
                         );
@@ -318,6 +334,7 @@ impl Game<'_> {
                 }
                 horizon_client::spans::time("random_ticks", || {
                     for (x, z) in scratch.ticking.drain(..) {
+                        let mut column = sections.column((x, z));
                         // The last answer, asked from Y `from` at a world revision:
                         // the next ticking section. It stands for a later Y up to
                         // that section's until a block changes; the mask itself is
@@ -334,15 +351,13 @@ impl Game<'_> {
                                     next_y.map(|y| (y, RandomTickMaskUpdate::Keep))
                                 });
                             }
-                            let next = level.world.chunks.get(&(x, z)).and_then(|chunk| {
-                                level.random_tick_sections.next_masked(
-                                    (x, z),
-                                    chunk,
-                                    level.facts,
-                                    |id| b.random_tick_candidate(BlockStateId(id)),
-                                    from,
-                                )
-                            });
+                            let next = column.next_masked(
+                                revision,
+                                || level.world.chunks.get(&(x, z)),
+                                level.facts,
+                                |id| b.random_tick_candidate(BlockStateId(id)),
+                                from,
+                            );
                             let next_y = next.as_ref().map(|(y, _)| *y);
                             last = Some((revision, from, next_y));
                             next.map(|(y, mask)| (y, RandomTickMaskUpdate::Replace(Some(mask))))
@@ -350,6 +365,7 @@ impl Game<'_> {
                     }
                 });
             });
+            self.random_tick_sections = sections;
         }
         horizon_threads::work::clear_work();
         laps = horizon_client::spans::laps();
@@ -390,6 +406,18 @@ impl Game<'_> {
         // The levels give the chunks that random tick already in order: the resident ones among
         // them are the same list the scan of every resident chunk and its sort make.
         if levels.random_ticking_sorted(out) {
+            if out.len() >= 2048 && horizon_client::parallel::lanes() > 1 {
+                // The workers filter only residency and light. Concatenation
+                // preserves the ticket order for the level's random draws.
+                let chunks = &self.world.chunks;
+                let ticking = horizon_client::parallel::par_map(out, 2048, |part, kept| {
+                    kept.extend(part.iter().copied().filter(|key| {
+                        chunks.get(key).is_some_and(|c| c.lit) && chunks.surrounded(*key)
+                    }));
+                });
+                *out = ticking;
+                return;
+            }
             out.retain(|&(x, z)| ticking_chunk(&self.world, x, z));
             return;
         }
@@ -495,6 +523,11 @@ pub(in crate::game) fn standing_feet(
 ) {
     let epsilon = f64::from(1.0e-5_f32);
     let y = (at[1] + epsilon).floor_i32();
+    // BigDripleafBlock.canEntityTilt rules out airborne entities and feet
+    // at or below the leaf's lower face before any block lookup.
+    if !on_ground || at[1] <= f64::from(y) + 0.6875 {
+        return;
+    }
     for x in (at[0] - w + epsilon).floor_i32()..=(at[0] + w - epsilon).floor_i32() {
         for z in (at[2] - w + epsilon).floor_i32()..=(at[2] + w - epsilon).floor_i32() {
             out.push((BlockPos::new(x, y, z), on_ground, at[1]));
@@ -523,8 +556,7 @@ mod tests {
                     let _ = game.block_ticks.add_empty_chunk(ChunkPos::new(cx, cz));
                 }
             }
-            game.player =
-                Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 65.0, 8.5)).unwrap());
+            game.player = Some(PlayerMotion::new(game.motion, Vec3::new(8.5, 65.0, 8.5)).unwrap());
             game.update_chunk_tickets();
             game.world.random = horizon_core::random::LevelRandom::for_level(
                 horizon_core::random::LegacyRandom::new(12345),

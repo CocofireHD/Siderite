@@ -40,4 +40,5 @@ use winit::keyboard::KeyCode;
 
 include!(concat!(env!("OUT_DIR"), "/lan_action_modules.rs"));
 include!("shared.rs");
+pub(super) use interaction::Gone;
 pub(in crate::game) use pickups::ArrowColumns;

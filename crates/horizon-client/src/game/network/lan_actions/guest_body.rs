@@ -78,8 +78,13 @@ impl Game<'_> {
     /// hazards (drowning, lava, fire blocks, suffocation, the void), and
     /// regeneration and the food tick (ServerPlayer.doTick). Their hurt
     /// sounds are heard at the guest.
-    pub(super) fn guest_server_tick(&mut self, conn: u32) {
-        self.guest_replay(conn);
+    pub(super) fn guest_server_tick_indexed(
+        &mut self,
+        conn: u32,
+        grid: Option<&crate::game::prediction::ReplayGrid>,
+        pufferfish: &mut Option<(horizon_client::join_seq::ListStamp, Vec<usize>)>,
+    ) {
+        self.guest_replay_indexed(conn, grid);
         self.guest_vehicle_tick(conn);
         // The last move's fall stands in for the server's delta movement.
         let Some(host) = self.lan.as_mut() else {
@@ -367,7 +372,7 @@ impl Game<'_> {
             // Player.aiStep's entity contacts run with the player's body,
             // even when the level and its mobs are frozen. Flush their damage
             // events and marked velocity through the existing guest path.
-            game.touch_pufferfish();
+            game.touch_pufferfish_indexed(pufferfish);
             let Some(player) = game.player.as_mut() else {
                 return (events, None);
             };
@@ -662,6 +667,11 @@ impl Game<'_> {
 }
 
 impl Game<'_> {
+    #[cfg(test)]
+    pub(super) fn guest_server_tick(&mut self, conn: u32) {
+        self.guest_server_tick_indexed(conn, None, &mut None);
+    }
+
     /// `ServerPlayer.resetFallDistance` for a move that went up: the tracked fall ends, and
     /// `fall_from_height` measures it from where it began to `at`, where that move ended. A
     /// later move of the same tick may have taken the player further. `alive` is the player's

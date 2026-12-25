@@ -35,9 +35,10 @@ thread_local! {
 }
 
 /// What `push_entities` pushes: who, where, whether it rides a vehicle (`Entity.isPassenger`),
-/// whether it shares the pusher's root vehicle (`isPassengerOfSameVehicle`), and whether it is
-/// itself a vehicle.
-pub(super) type PushTarget = (Who, Vec3, bool, bool, bool);
+/// whether it shares the pusher's root vehicle (`isPassengerOfSameVehicle`), whether it is
+/// itself a vehicle, and whether it is sleeping (the snapshot's flag; the player's is re-read
+/// in the loop).
+pub(super) type PushTarget = (Who, Vec3, bool, bool, bool, bool);
 thread_local! {
     static PUSH_TARGETS: std::cell::RefCell<Vec<PushTarget>> = const { std::cell::RefCell::new(Vec::new()) };
 }
@@ -766,7 +767,9 @@ impl MobWorld<'_> {
                 (d, s)
             })
             .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         Either::B(v.into_iter().map(|(_, s)| s))
     }
     /// Living mobs of the given species within `range` of `from`, nearest first.
@@ -799,7 +802,9 @@ impl MobWorld<'_> {
                 (d, s)
             })
             .collect();
-        v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        if v.len() > 1 {
+            v.sort_by(|a, b| a.0.total_cmp(&b.0));
+        }
         v.into_iter().map(|(_, s)| s)
     }
 }
@@ -1090,7 +1095,6 @@ fn run_test_world(
         thundering: false,
         level: horizon_core::LevelKey::OVERWORLD,
         block_tags: &items.block_tags,
-        entity_tags: None,
         landing: &motion.landing,
         biomes,
         mob_griefing,

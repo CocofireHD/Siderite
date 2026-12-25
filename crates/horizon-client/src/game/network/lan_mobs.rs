@@ -15,6 +15,39 @@ use winit::keyboard::KeyCode;
 /// The guests mobs can see this tick, by connection.
 pub(super) type GuestViews = Vec<(u32, PlayerView)>;
 
+/// One borrowed mob pass sees the same player views. Keep just the positions
+/// and connections for the general nearest-player rule, in tie-breaking order.
+/// A creative player is eligible only when no survival player qualifies.
+pub(super) struct TargetPlayers(Vec<(Option<u32>, Vec3)>);
+
+impl TargetPlayers {
+    pub(super) fn new(host: Option<&PlayerView>, guests: &GuestViews) -> Self {
+        let visible = host
+            .into_iter()
+            .map(|p| (None, p))
+            .chain(guests.iter().map(|(conn, p)| (Some(*conn), p)))
+            .filter(|(_, p)| p.alive && !p.spectator);
+        let allow_creative = !visible.clone().any(|(_, p)| !p.creative);
+        Self(
+            visible
+                .filter(|(_, p)| allow_creative || !p.creative)
+                .map(|(conn, p)| (conn, p.position))
+                .collect(),
+        )
+    }
+
+    pub(super) fn nearest(&self, at: Vec3) -> Option<u32> {
+        let mut best = None;
+        for &(conn, pos) in &self.0 {
+            let distance = at.distance_squared(pos);
+            if best.is_none_or(|(_, d)| distance < d) {
+                best = Some((conn, distance));
+            }
+        }
+        best.and_then(|(conn, _)| conn)
+    }
+}
+
 /// The player a mob sees this tick: `None` for the host, else a guest.
 /// A mob's target is one player (`Mob.getTarget` is an entity): while it has
 /// one, it keeps that player, host or guest, as long as they are in play, and
@@ -29,6 +62,18 @@ pub(super) fn player_for(
     host: Option<&PlayerView>,
     guests: &GuestViews,
     bound: Option<u32>,
+) -> Option<u32> {
+    player_for_prepared(m, host, guests, bound, None)
+}
+
+/// Only the distance test is independent of the mob's turn. A player
+/// binding, a leash or a target can change before it gets here.
+pub(super) fn player_for_prepared(
+    m: &Mob,
+    host: Option<&PlayerView>,
+    guests: &GuestViews,
+    bound: Option<u32>,
+    prepared: Option<Option<u32>>,
 ) -> Option<u32> {
     // A tame cat reads its owner wherever they are while they sleep, or just
     // woke up (`CatRelaxOnOwnerGoal` uses `getOwner`, not the nearest player).
@@ -78,6 +123,9 @@ pub(super) fn player_for(
         if let Some((conn, _)) = guests.iter().find(|(_, v)| v.uuid == holder) {
             return Some(*conn);
         }
+    }
+    if !targeting && let Some(nearest) = prepared {
+        return nearest;
     }
     let aimed = m.ai.target == Some(Who::Player);
     choose(m.position, targeting, aimed, host, guests, bound)
@@ -343,13 +391,7 @@ impl Game<'_> {
     /// its entity id — when the guest is a player the tick can name: a fake
     /// guest resolves as none, as the write handle refuses it (arismoko/horizon#1077).
     pub(super) fn guest_identity(&self, conn: u32) -> Option<([i32; 4], u32)> {
-        let guest = self
-            .lan
-            .as_ref()?
-            .hub
-            .guests
-            .iter()
-            .find(|g| g.conn == conn)?;
+        let guest = self.lan.as_ref()?.hub.guest(conn)?;
         if guest.is_fake() {
             return None;
         }
@@ -420,7 +462,13 @@ impl Game<'_> {
     /// `Level.getEntities` see every player in the level, but not spectators
     /// (`Entity.isIgnoringBlockTriggers`).
     pub(super) fn lan_block_trigger_boxes(&self) -> Vec<([f64; 3], [f64; 3])> {
-        let Some(host) = self.lan.as_ref() else {
+        Self::block_trigger_boxes_for(self.lan.as_ref())
+    }
+
+    pub(super) fn block_trigger_boxes_for(
+        lan: Option<&super::lan::LanHost>,
+    ) -> Vec<([f64; 3], [f64; 3])> {
+        let Some(host) = lan else {
             return Vec::new();
         };
         host.hub
@@ -435,8 +483,11 @@ impl Game<'_> {
             .collect()
     }
     /// The same guests' cast fishing hooks, for `GameLevel::trigger_projectiles`.
-    pub(super) fn lan_hook_triggers(&self, out: &mut Vec<(Aabb, bool)>) {
-        let Some(host) = self.lan.as_ref() else {
+    pub(super) fn lan_hook_triggers(
+        lan: Option<&super::lan::LanHost>,
+        out: &mut Vec<(Aabb, bool)>,
+    ) {
+        let Some(host) = lan else {
             return;
         };
         out.extend(
@@ -688,6 +739,39 @@ mod tests {
     }
 
     const MOB: Vec3 = Vec3::new(0.0, 64.0, 0.0);
+
+    #[test]
+    fn prepared_mob_targets_preserve_eligibility_and_first_equal_distance() {
+        let mut dead = view(0.0, false);
+        dead.alive = false;
+        let mut spectator = view(0.0, false);
+        spectator.spectator = true;
+        let mut guests = vec![
+            (3, dead),
+            (4, spectator),
+            (8, view(1.0, true)),
+            (12, view(-5.0, false)),
+            (7, view(5.0, false)),
+        ];
+        for host in [None, Some(view(5.0, false)), Some(view(1.0, true))] {
+            let host = host.as_ref();
+            let targets = TargetPlayers::new(host, &guests);
+            for x in [-10.0, 0.0, 1.0, 12.0] {
+                let at = Vec3::new(x, 64.0, 0.0);
+                assert_eq!(
+                    targets.nearest(at),
+                    choose(at, false, false, host, &guests, None)
+                );
+            }
+        }
+        assert_eq!(TargetPlayers::new(None, &guests).nearest(MOB), Some(12));
+        guests.truncate(3);
+        assert_eq!(TargetPlayers::new(None, &guests).nearest(MOB), Some(8));
+        assert_eq!(
+            TargetPlayers::new(Some(&view(-1.0, true)), &guests).nearest(MOB),
+            None
+        );
+    }
 
     #[test]
     fn the_nearest_survival_player_is_seen() {

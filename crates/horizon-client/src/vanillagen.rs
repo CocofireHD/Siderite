@@ -2,7 +2,7 @@
 //! aquifers, surface rules, carvers and placed features) to chunk streaming.
 use crate::{
     biome::Biomes,
-    chunk::{BIOME_STRATEGY, Chunk, ColumnLayout, Section},
+    chunk::{BIOME_STRATEGY, BLOCK_BIOME_STRATEGY, Chunk, ColumnLayout, Section},
     save::SavedProto,
     streaming::{ChunkGenerator, LodSampler, Proto},
 };
@@ -107,6 +107,7 @@ enum VanillaProto {
 struct ResidentProto {
     terrain_chunk: ProtoChunk,
     saved_biomes: Option<SavedBiomeCells>,
+    saved_noise_biomes: Option<Vec<PalettedContainer>>,
 }
 struct SavedBiomeCells {
     min_y: i32,
@@ -576,15 +577,18 @@ impl VanillaTerrain {
             }
         }
         for si in 0..out.sections.len() as i32 {
-            let mut cells = [0u32; 64];
-            for (j, cell) in cells.iter_mut().enumerate() {
-                let (qx, qz, qy) = (j as i32 & 3, (j as i32 >> 2) & 3, si * 4 + (j as i32 >> 4));
-                let y = (out.min_y() + qy * 4).clamp(lo, hi - 1);
-                let id = chunk.biome_id_at(bx + qx * 4, y, bz + qz * 4);
-                *cell = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));
+            let mut values = [0u32; 4096];
+            for (j, value) in values.iter_mut().enumerate() {
+                let x = j as i32 & 15;
+                let z = j as i32 >> 4 & 15;
+                let y = out.min_y() + si * 16 + (j as i32 >> 8);
+                let id = chunk
+                    .baked_biomes()
+                    .biome([bx + x, y.clamp(lo, hi - 1), bz + z]);
+                *value = u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0));
             }
             Arc::make_mut(&mut out.sections[si as usize]).biomes =
-                PalettedContainer::from_values(BIOME_STRATEGY, &cells);
+                PalettedContainer::from_values(BLOCK_BIOME_STRATEGY, &values);
         }
         out
     }
@@ -1002,6 +1006,7 @@ impl ChunkGenerator for VanillaTerrain {
             Ok(chunk) => Box::new(VanillaProto::Ready(Box::new(ResidentProto {
                 terrain_chunk: chunk,
                 saved_biomes: None,
+                saved_noise_biomes: None,
             }))),
             Err(e) => {
                 log::warn!("Horizon: generating chunk {x} {z} failed: {e}");
@@ -1027,6 +1032,8 @@ impl ChunkGenerator for VanillaTerrain {
                 decorated: true,
                 block_entities: Vec::new(),
                 entities: Vec::new(),
+                noise_biomes: None,
+                retrogen: None,
             },
         );
         // ChunkStatusTasks.full / SerializableChunkData.read: a full chunk stands in
@@ -1091,13 +1098,22 @@ impl ChunkGenerator for VanillaTerrain {
             .collect();
         let all_ready = taken.iter().all(|p| matches!(**p, VanillaProto::Ready(_)));
         if all_ready {
-            let (chunks, saved_biomes): (Vec<ProtoChunk>, Vec<Option<SavedBiomeCells>>) = taken
+            let values: Vec<_> = taken
                 .into_iter()
                 .map(|p| match *p {
-                    VanillaProto::Ready(c) => (c.terrain_chunk, c.saved_biomes),
+                    VanillaProto::Ready(c) => {
+                        (c.terrain_chunk, c.saved_biomes, c.saved_noise_biomes)
+                    }
                     VanillaProto::Failed(..) => unreachable!(),
                 })
-                .unzip();
+                .collect();
+            let (mut chunks, mut saved_biomes, mut saved_noise_biomes) =
+                (Vec::new(), Vec::new(), Vec::new());
+            for (chunk, biomes, noise) in values {
+                chunks.push(chunk);
+                saved_biomes.push(biomes);
+                saved_noise_biomes.push(noise);
+            }
             let mut array: [ProtoChunk; 9] = match chunks.try_into() {
                 Ok(a) => a,
                 Err(_) => unreachable!(),
@@ -1105,10 +1121,16 @@ impl ChunkGenerator for VanillaTerrain {
             if let Err(e) = worker.decorate(&mut array) {
                 log::warn!("Horizon: decorating chunk failed: {e}");
             }
-            for ((slot, chunk), saved_biomes) in region.iter_mut().zip(array).zip(saved_biomes) {
+            for (((slot, chunk), saved_biomes), saved_noise_biomes) in region
+                .iter_mut()
+                .zip(array)
+                .zip(saved_biomes)
+                .zip(saved_noise_biomes)
+            {
                 *slot = Box::new(VanillaProto::Ready(Box::new(ResidentProto {
                     terrain_chunk: chunk,
                     saved_biomes,
+                    saved_noise_biomes,
                 })));
             }
         } else {
@@ -1211,6 +1233,18 @@ impl ChunkGenerator for VanillaTerrain {
             decorated: chunk.is_decorated(),
             block_entities,
             entities: chunk.entities.iter().cloned().map(Tag::Compound).collect(),
+            noise_biomes: Some(chunk.saved_noise_biomes.clone().unwrap_or_else(|| {
+                chunk
+                    .noise_biome_sections()
+                    .map(|values| {
+                        let values = values.map(|id| {
+                            u32::from(self.biome_map.get(id.0 as usize).copied().unwrap_or(0))
+                        });
+                        PalettedContainer::from_values(BIOME_STRATEGY, &values)
+                    })
+                    .collect()
+            })),
+            retrogen: chunk.terrain.below_zero_retrogen().cloned(),
         })
     }
     /// Restore saved blocks, biome cells and decoration state. Structure lookups
@@ -1219,8 +1253,49 @@ impl ChunkGenerator for VanillaTerrain {
         let Some(VanillaProto::Ready(chunk)) = proto.downcast_mut::<VanillaProto>() else {
             return;
         };
-        let column = &saved.column;
+        let SavedProto {
+            column,
+            decorated,
+            block_entities,
+            entities,
+            noise_biomes,
+            retrogen,
+        } = saved;
+        let column = &column;
         chunk.saved_biomes = Some(SavedBiomeCells::capture(column));
+        // SaveDir already baked biome-only upgrades. For remaining below-zero
+        // retrogen use the generated cells, otherwise resume the saved palette.
+        let rerun_biomes = retrogen.is_some();
+        chunk.terrain.set_below_zero_retrogen(retrogen);
+        if !rerun_biomes && let Some(noise_biomes) = noise_biomes {
+            // Saved ids belong to the client's biome table. The generator has
+            // its own ordering and cannot index biomes removed with a mod.
+            let by_saved_id: std::collections::HashMap<_, _> = self
+                .biome_map
+                .iter()
+                .enumerate()
+                .rev()
+                .map(|(index, &id)| {
+                    (
+                        u32::from(id),
+                        horizon_world::worldgen::biome::BiomeId(index as u32),
+                    )
+                })
+                .collect();
+            let sections = noise_biomes
+                .iter()
+                .zip(chunk.noise_biome_sections())
+                .map(|(container, generated)| {
+                    let mut values = [0u32; 64];
+                    container.unpack(&mut values);
+                    std::array::from_fn(|i| {
+                        by_saved_id.get(&values[i]).copied().unwrap_or(generated[i])
+                    })
+                })
+                .collect();
+            chunk.replace_noise_biomes(sections);
+            chunk.saved_noise_biomes = Some(noise_biomes);
+        }
         let (bx, bz) = (column.x * 16, column.z * 16);
         let (lo, hi) = (
             chunk.terrain.min_y().max(column.min_y()),
@@ -1236,7 +1311,7 @@ impl ChunkGenerator for VanillaTerrain {
                 }
             }
         }
-        if saved.decorated {
+        if decorated {
             chunk
                 .terrain
                 .set_generation_stage(PreLightChunkStage::Features);
@@ -1271,8 +1346,7 @@ impl ChunkGenerator for VanillaTerrain {
         for &[x, y, z] in &column.postprocess {
             chunk.terrain.mark_postprocessing(x, y, z);
         }
-        chunk.block_entities = saved
-            .block_entities
+        chunk.block_entities = block_entities
             .into_iter()
             .filter_map(|tag| {
                 let Tag::Compound(mut nbt) = tag else {
@@ -1286,8 +1360,7 @@ impl ChunkGenerator for VanillaTerrain {
                 Some((pos, nbt))
             })
             .collect();
-        chunk.entities = saved
-            .entities
+        chunk.entities = entities
             .into_iter()
             .filter_map(|tag| match tag {
                 Tag::Compound(nbt) => Some(nbt),

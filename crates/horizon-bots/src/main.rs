@@ -1,4 +1,4 @@
-//! `horizon-bots`: load-test bots for any Minecraft Java Edition 26.3 server, vanilla, Paper or Horizon
+//! `horizon-bots`: load-test bots for any Minecraft Java Edition 26.4 server, vanilla, Paper or Horizon
 //! (docs/server.md, section 9). Each bot logs in offline, goes through configuration as vanilla's client
 //! does, answers keep-alives and pings, accepts teleports, acknowledges chunk batches, and moves at 20 Hz.
 //!
@@ -32,7 +32,7 @@ use horizon_protocol::{
     PROTOCOL_VERSION,
     buf::{Reader, Writer},
     connection::{ConnWriter, Connection, Counters},
-    crypto::offline_uuid,
+    crypto::{OPTION_COMPRESSION, offline_uuid},
     entity_data, ids,
     item::Stack,
     packets::{
@@ -56,7 +56,7 @@ use std::{
 };
 
 const HELP: &str = "\
-horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline mode, creative)
+horizon-bots: load-test bots for a Minecraft Java Edition 26.4 server (offline mode, creative)
 
   --server HOST:PORT     default 127.0.0.1:25565
   --bots N               default 10
@@ -97,6 +97,8 @@ horizon-bots: load-test bots for a Minecraft Java Edition 26.3 server (offline m
   --seed N               default 12345
   --explore-speed B      blocks a second an explore bot flies; default 22 (as fast as chunks come)
   --explore-distance B   stop exploring after B blocks, then hold position; default unlimited
+  --explore-delay S      start horizontal exploration S seconds after launching the fleet
+  --explore-east         fly east instead of using a random heading
   --pvp B                fight bots also attack each other (true or false); default true
   --crits                fight bots swing at a sword's full strength (every 13 ticks) and jump into every
                          other swing, landing it while falling: a critical hit, then a sweep from the
@@ -179,6 +181,8 @@ struct Options {
     seed: u64,
     explore_speed: f64,
     explore_distance: f64,
+    explore_delay: Duration,
+    explore_east: bool,
     pvp: bool,
     /// The players or entity UUIDs to attack, how long after joining to start,
     /// and how many rounds.
@@ -227,6 +231,8 @@ fn options() -> Result<Options, String> {
         seed: 12345,
         explore_speed: 22.0,
         explore_distance: f64::INFINITY,
+        explore_delay: Duration::ZERO,
+        explore_east: false,
         pvp: true,
         attack: None,
         attack_after: 5.0,
@@ -256,6 +262,10 @@ fn options() -> Result<Options, String> {
         if arg == "-h" || arg == "--help" {
             print!("{HELP}");
             std::process::exit(0);
+        }
+        if arg == "--explore-east" {
+            o.explore_east = true;
+            continue;
         }
         if arg == "--no-read" {
             o.no_read = true;
@@ -293,6 +303,11 @@ fn options() -> Result<Options, String> {
             "--seed" => o.seed = value.parse().map_err(|_| number("a number"))?,
             "--explore-speed" => {
                 o.explore_speed = value.parse().map_err(|_| number("blocks a second"))?;
+            }
+            "--explore-delay" => {
+                let seconds = value.parse().map_err(|_| number("seconds"))?;
+                o.explore_delay = Duration::try_from_secs_f64(seconds)
+                    .map_err(|_| number("non-negative seconds"))?;
             }
             "--explore-distance" => {
                 o.explore_distance = value.parse().map_err(|_| number("positive blocks"))?;
@@ -743,9 +758,9 @@ fn raw(id: i32, write: impl FnOnce(&mut Writer)) -> Vec<u8> {
     w.data
 }
 
-/// Item ids of the pinned version (26.3's item registry).
+/// Item ids of the pinned version (26.4's item registry).
 const STONE: i32 = 1;
-const WRITABLE_BOOK: i32 = 1371;
+const WRITABLE_BOOK: i32 = 1396;
 
 /// The `i`th packet of a costly flood this tick, the bot at `pos`; none for other behaviours.
 fn costly(
@@ -851,18 +866,34 @@ fn join(o: &Options, name: &str) -> Result<Connection, String> {
         .encode(),
     )
     .map_err(err)?;
+    let mut pending_compression = None;
     loop {
         let (id, body) = c.recv().map_err(err)?;
         match login::Clientbound::decode(id, &body).map_err(err)? {
-            login::Clientbound::Compression(p) => c.set_compression(p.threshold),
-            login::Clientbound::LoginFinished(_) => {
+            login::Clientbound::SetupCompression(p) => pending_compression = Some(p.threshold),
+            login::Clientbound::LoginFinished(p) => {
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold =
+                        pending_compression.ok_or("compression was enabled without a threshold")?;
+                    c.set_compression_inbound(threshold);
+                }
                 c.send(&login::Serverbound::LoginAcknowledged(Empty).encode())
                     .map_err(err)?;
+                if p.options & OPTION_COMPRESSION != 0 {
+                    let threshold =
+                        pending_compression.ok_or("compression was enabled without a threshold")?;
+                    c.set_compression_outbound(threshold);
+                }
                 break;
             }
             login::Clientbound::Disconnect(p) => return Err(format!("refused: {}", p.reason_json)),
-            login::Clientbound::Hello(_) => {
+            login::Clientbound::Key(_) => {
                 return Err("the server is in online mode; bots need online-mode=false".into());
+            }
+            login::Clientbound::ApplyOptions(_) => {
+                return Err(
+                    "the server enabled connection options; bots need online-mode=false".into(),
+                );
             }
             login::Clientbound::CustomQuery(p) => c
                 .send(
@@ -1232,6 +1263,7 @@ fn read(
 /// One bot: join, then move every 50 ms until `until`.
 fn run_bot(
     o: Arc<Options>,
+    launched: Instant,
     index: usize,
     behaviour: Behaviour,
     bots: Arc<HashSet<u128>>,
@@ -1289,6 +1321,14 @@ fn run_bot(
     let send = |body: Vec<u8>| lock(&writer).send(&body).is_ok();
     if !o.no_loaded {
         send(raw(sb::PLAYER_LOADED, |_| {}));
+        if behaviour == Behaviour::Explore && !o.ground {
+            // Ask for creative flight like a client. Sending airborne positions
+            // without this leaves the server simulating a falling player.
+            send(
+                play::Serverbound::PlayerAbilities(play::PlayerAbilitiesRequest { flags: 2 })
+                    .encode(),
+            );
+        }
     }
     bot.deaf.store(o.no_read, Ordering::Relaxed);
     // What the costly floods need in hand (creative: the server takes the bot's word for it).
@@ -1328,7 +1368,11 @@ fn run_bot(
     };
     let mut since_attack = ATTACK_COOLDOWN_TICKS;
     let mut crits = Crits::default();
-    let heading = random.unit() * std::f64::consts::TAU;
+    let heading = if behaviour == Behaviour::Explore && o.explore_east {
+        0.0
+    } else {
+        random.unit() * std::f64::consts::TAU
+    };
     let mut explored = 0.0_f64;
     let mut target = pos;
     let (mut hotbar_deadline, mut hotbar_step) = (None, 0usize);
@@ -1459,7 +1503,14 @@ fn run_bot(
                     }
                     // Flying in creative, by default about 22 blocks a second, which keeps new
                     // chunks coming as fast as the server sends them.
-                    let step = (o.explore_speed / 20.0).min(o.explore_distance - explored);
+                    let step = if behaviour == Behaviour::Explore
+                        && !o.explore_delay.is_zero()
+                        && launched.elapsed() < o.explore_delay
+                    {
+                        0.0
+                    } else {
+                        (o.explore_speed / 20.0).min(o.explore_distance - explored)
+                    };
                     pos[0] += heading.cos() * step;
                     pos[2] += heading.sin() * step;
                     explored += step;
@@ -1627,7 +1678,7 @@ fn main() {
                 let (o2, bot, until) = (o.clone(), bot.clone(), until.clone());
                 let (behaviour, uuids) = (behaviour_of(&o.behaviour, i), bot_uuids.clone());
                 handles.push(thread::spawn(move || {
-                    run_bot(o2, i, behaviour, uuids, bot, until);
+                    run_bot(o2, start, i, behaviour, uuids, bot, until);
                 }));
                 thread::sleep(Duration::from_secs_f64(o.join_every));
             }

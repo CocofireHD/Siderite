@@ -1,11 +1,7 @@
 //! The game's side of `NaturalSpawner` (`mobs::spawn_selection`): the level
 //! it reads, the spawning chunks and caps of `ServerChunkCache.tickChunks`,
 //! and the mobs it adds (finalized with the game's `finalizeSpawn`).
-use super::{
-    Dim, Game,
-    creatures::Finalized,
-    structures::reaches_in,
-};
+use super::{Dim, Game, creatures::Finalized, structures::reaches_in};
 use horizon_client::vanillagen::VanillaTerrain;
 use horizon_client::{
     biome::{BiomeInfo, SpawnEntry},
@@ -160,6 +156,9 @@ pub(super) struct SpawnScratch {
     /// dx/dz order, that no earlier player's square holds.
     segments: Vec<Vec<(i32, i32)>>,
     stale: Vec<bool>,
+    /// Crowded levels: 64 consecutive Z coordinates per row. Each bit
+    /// records membership in the square union and in the proximity union.
+    rows: horizon_client::fast_hash::FxHashMap<(i32, i32), (u64, u64)>,
     /// The spawn state's allocations, reused across passes.
     spawn_buffers: SpawnBuffers,
 }
@@ -242,6 +241,9 @@ impl SpawnScratch {
         mut forced: impl FnMut((i32, i32)) -> bool,
         mut keep: impl FnMut((i32, i32)) -> bool,
     ) -> i32 {
+        if players.len() >= 32 {
+            return self.collect_rows(players, forced, keep);
+        }
         self.prepare(players);
         self.candidates.clear();
         let mut count = 0;
@@ -261,6 +263,68 @@ impl SpawnScratch {
         }
         count as i32
     }
+
+    /// Stamp each player's square once. A crossing no longer rebuilds a
+    /// pairwise neighbour index or searches earlier players for each column.
+    /// Keep first-visit order even when a later player supplies proximity.
+    fn collect_rows(
+        &mut self,
+        players: &[LevelPlayer],
+        mut forced: impl FnMut((i32, i32)) -> bool,
+        mut keep: impl FnMut((i32, i32)) -> bool,
+    ) -> i32 {
+        self.rows.clear();
+        self.candidates.clear();
+        // Compute independent 17x17 proximity masks on the tick helpers.
+        // Merging in join order keeps spawn attempts and RNG draws ordered.
+        let squares = horizon_client::parallel::par_map(players, 64, |part, out| {
+            out.extend(part.iter().map(|p| {
+                let (cx, cz) = Self::chunk(p);
+                let mut rows = [0u32; 17];
+                if !p.spectator {
+                    for (i, row) in rows.iter_mut().enumerate() {
+                        let x = cx - 8 + i as i32;
+                        for bit in 0..17 {
+                            *row |=
+                                u32::from(close_enough_for_spawning(p, (x, cz - 8 + bit))) << bit;
+                        }
+                    }
+                }
+                (cx, cz, rows)
+            }));
+        });
+        for (cx, cz, rows) in squares {
+            for (i, row) in rows.into_iter().enumerate() {
+                let x = cx - 8 + i as i32;
+                for tile in (cz - 8) >> 6..=(cz + 8) >> 6 {
+                    let base = tile << 6;
+                    let lo = (cz - 8 - base).max(0);
+                    let hi = (cz + 8 - base).min(63);
+                    let mask = (u64::MAX << lo) & (u64::MAX >> (63 - hi));
+                    let (seen, close) = self.rows.entry((x, tile)).or_default();
+                    let mut new = mask & !*seen;
+                    *seen |= mask;
+                    while new != 0 {
+                        self.candidates
+                            .push((x, base + new.trailing_zeros() as i32));
+                        new &= new - 1;
+                    }
+                    let offset = cz - 8 - base;
+                    *close |= if offset >= 0 {
+                        u64::from(row) << offset
+                    } else {
+                        u64::from(row) >> -offset
+                    };
+                }
+            }
+        }
+        let count = self.candidates.len();
+        self.candidates.retain(|&c @ (x, z)| {
+            let close = self.rows[&(x, z >> 6)].1 & (1 << (z & 63)) != 0;
+            (close || forced(c)) && keep(c)
+        });
+        count as i32
+    }
 }
 
 /// A player in the level in place, as spawning and despawning see it.
@@ -273,6 +337,28 @@ pub(super) struct LevelPlayer {
     pub(super) creative: bool,
     pub(super) spectator: bool,
 }
+/// Immutable per-pass input. Parallel spawn lanes share the player data,
+/// while each still owns its pending mobs, boxes and random state.
+#[derive(Clone)]
+pub(super) struct SpawnPlayers {
+    pub(super) players: Arc<[LevelPlayer]>,
+    nearest: Arc<[[f64; 3]]>,
+}
+
+impl SpawnPlayers {
+    pub(super) fn new(game: &Game<'_>) -> Self {
+        let players = game.level_players();
+        let nearest = players
+            .iter()
+            .filter(|p| !p.spectator)
+            .map(|p| [p.position.x, p.position.y, p.position.z])
+            .collect();
+        Self {
+            players: players.into(),
+            nearest,
+        }
+    }
+}
 impl LevelPlayer {
     fn distance_sqr(&self, x: f64, y: f64, z: f64) -> f64 {
         (self.position.x - x).powi(2)
@@ -281,7 +367,7 @@ impl LevelPlayer {
     }
     /// `Level.hasNearbyAlivePlayer`'s test of one player (any distance for a
     /// negative range).
-    fn alive_near(&self, x: f64, y: f64, z: f64, range: f64) -> bool {
+    pub(super) fn alive_near(&self, x: f64, y: f64, z: f64, range: f64) -> bool {
         self.alive && !self.spectator && (range < 0.0 || self.distance_sqr(x, y, z) < range * range)
     }
 }
@@ -389,6 +475,11 @@ impl<'p> NearestPlayers<'p> {
         for ring in 0..=last {
             let mut look = |kx: i64, kz: i64| {
                 looked += 1;
+                // No player stands in a cell outside the bounds the cells
+                // were built from: looking there only hashes an empty key.
+                if kx < x0 || kx > x1 || kz < z0 || kz > z1 {
+                    return;
+                }
                 for &i in self.cells.get(&(kx, kz)).into_iter().flatten() {
                     let d = self.players[i].distance_sqr(x, y, z);
                     if best.is_none_or(|(b, bd)| d < bd || d == bd && i < b) {
@@ -408,12 +499,22 @@ impl<'p> NearestPlayers<'p> {
                     look(qx + ring, qz + k);
                 }
             }
-            // Everyone in a further ring is more than `ring` cells away on one
-            // axis, so further than the one found. The distances are rounded
-            // sums: one at `bound` rounded down to it could tie the one found
-            // and be earlier in the list, so the search stops only for a player
-            // strictly nearer than `bound`.
-            let bound = ring as f64 * Self::CELL;
+            // Everyone outside the block of cells searched so far is at
+            // least the distance to that block's edge away, on one axis at
+            // least that far. The distances are rounded sums: one exactly
+            // at the edge rounded down to it could tie the one found and be
+            // earlier in the list, so the search stops only for a player
+            // strictly nearer than the edge. The edge distance is exact
+            // where the whole-ring bound was not: a question in a cell's
+            // middle is a whole cell from the far edge, not one ring of
+            // cells from everywhere, so a same-cell find often ends the
+            // search without the next ring's lookups.
+            let edge = |q: i64, v: f64| {
+                let lo = (q - ring) as f64 * Self::CELL;
+                let hi = (q + ring + 1) as f64 * Self::CELL;
+                (v - lo).min(hi - v)
+            };
+            let bound = edge(qx, x).min(edge(qz, z));
             if best.is_some_and(|(_, d)| d < bound * bound) {
                 break;
             }
@@ -596,9 +697,9 @@ pub(super) struct Level<'g, H> {
     pub(super) shared_chickens: Option<&'g [(u32, Aabb)]>,
     pub(super) w: MobWorld<'g>,
     /// Every player in the level ([`Game::level_players`]).
-    pub(super) players: Vec<LevelPlayer>,
+    pub(super) players: Arc<[LevelPlayer]>,
     /// Where the non-spectators among them are (`getNearestPlayer`).
-    pub(super) nearest: Vec<[f64; 3]>,
+    pub(super) nearest: Arc<[[f64; 3]]>,
     /// `nearest` by square, built when a spawn start first asks with more
     /// than [`PLAYERS_SCANNED`] players.
     pub(super) player_squares: std::cell::OnceCell<PlayerSquares>,
@@ -774,7 +875,8 @@ impl<'g, 'a> GameLevel<'g, 'a> {
                     created: Vec::new(),
                     jockey_rider: None,
                 };
-                group = horizon_client::mobs::finalize::finalize(&mut cx, &mut mob, r.reason, group);
+                group =
+                    horizon_client::mobs::finalize::finalize(&mut cx, &mut mob, r.reason, group);
                 for m in cx.created {
                     let bounds = m.bounds();
                     self.pending.borrow_mut().push(bounds);
@@ -1212,12 +1314,12 @@ impl<'a> Game<'a> {
         }
     }
     pub(super) fn natural_level(&self) -> GameLevel<'_, 'a> {
-        let players = self.level_players();
-        let nearest = players
-            .iter()
-            .filter(|p| !p.spectator)
-            .map(|p| [p.position.x, p.position.y, p.position.z])
-            .collect();
+        self.natural_level_for(SpawnPlayers::new(self))
+    }
+    pub(super) fn natural_level_for(
+        &self,
+        SpawnPlayers { players, nearest }: SpawnPlayers,
+    ) -> GameLevel<'_, 'a> {
         GameLevel {
             game: self,
             host: self.spawn_host(),
@@ -1614,7 +1716,12 @@ impl<'a> Game<'a> {
     /// `disable_mob_generation` skips the pass, which is how the End's preset
     /// keeps its chunks empty (the dimension is also checked, as before, so a
     /// preset that fails to load cannot start filling the End).
-    pub(super) fn spawn_generation_creatures(&mut self, cx: i32, cz: i32) {
+    pub(super) fn spawn_generation_creatures(
+        &mut self,
+        cx: i32,
+        cz: i32,
+        players: &mut Option<SpawnPlayers>,
+    ) {
         if !self.world.chunks.contains_key(&(cx, cz)) || self.dim == Dim::End {
             return;
         }
@@ -1633,13 +1740,20 @@ impl<'a> Game<'a> {
         }
         let mut region = terrain.region_random(cx, cz);
         let any = region.as_any();
+        // Between consecutive generation rolls that add nothing, only the
+        // fresh flags on the columns change. A mob join can run callbacks,
+        // so discard the player snapshot before loading even the first mob.
+        let snapshot = players.get_or_insert_with(|| SpawnPlayers::new(self));
         let added = if let Some(r) = any.downcast_mut::<LegacyRandom>() {
-            self.generation_creatures(cx, cz, &terrain, r)
+            self.generation_creatures(cx, cz, &terrain, r, snapshot.clone())
         } else if let Some(r) = any.downcast_mut::<XoroshiroRandom>() {
-            self.generation_creatures(cx, cz, &terrain, r)
+            self.generation_creatures(cx, cz, &terrain, r, snapshot.clone())
         } else {
             return;
         };
+        if !added.is_empty() {
+            *players = None;
+        }
         for nbt in added {
             self.load_mob(Tag::Compound(nbt), None);
         }
@@ -1650,12 +1764,13 @@ impl<'a> Game<'a> {
         cz: i32,
         terrain: &VanillaTerrain,
         region: &mut Q,
+        players: SpawnPlayers,
     ) -> Vec<Compound> {
         let mut random = WorldgenRandom::new(LegacyRandom::new(0));
         random.set_decoration_seed(self.level.seed, cx * 16, cz * 16);
         let mut added = Vec::new();
         let mut group = None;
-        let level = self.natural_level();
+        let level = self.natural_level_for(players);
         let source = [cx * 16, level.max_y(), cz * 16];
         let mut spawn = |l: &GameLevel, r: &SpawnRequest, region: &mut Q| {
             // Each pack starts without group data.
@@ -1987,6 +2102,20 @@ mod tests {
         }
         let kept = order.iter().zip(&close).filter(|c| *c.1).map(|c| *c.0);
         (order.len() as i32, kept.collect())
+    }
+
+    #[test]
+    fn crowded_spawn_rows_match_ordered_union_across_tile_boundaries() {
+        let mut players: Vec<_> = (-32..32)
+            .map(|i| player(f64::from(i * 5), 64.0, f64::from(i * 34), i % 4 == 0))
+            .collect();
+        let mut scratch = SpawnScratch::default();
+        for n in [64, 31, 32, 63] {
+            players.rotate_left(1);
+            let (count, expected) = uncached_candidates(&players[..n]);
+            assert_eq!(scratch.collect(&players[..n], |_| false, |_| true), count);
+            assert_eq!(scratch.candidates, expected);
+        }
     }
 
     #[test]
@@ -2669,7 +2798,7 @@ mod tests {
                     next_spawn_data: Some(SpawnData::new(entity, None, None)),
                     ..Default::default()
                 };
-                game.server_tick_trial_spawner(key, &mut spawner, TrialState::Active, false)
+                game.server_tick_trial_spawner(key, &mut spawner, TrialState::Active, false, None)
                     .unwrap();
                 assert!(game.lent_mobs.borrow().is_empty(), "every lend ended");
                 let added: Vec<Snap> = game.mobs[mobs..].iter().map(snap).collect();

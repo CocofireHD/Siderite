@@ -12,8 +12,52 @@ use horizon_core::nbt::{JavaString, Tag};
 use std::{
     io::{self, Write},
     path::Path,
-    time::Instant,
+    time::{Instant, SystemTime},
 };
+
+enum LogLine {
+    Text(String),
+    Prediction {
+        name: String,
+        vl: f32,
+        over: super::prediction::Over,
+    },
+}
+
+enum Detail<'a> {
+    Text(&'a str),
+    Prediction {
+        over: &'a super::prediction::Over,
+        agreed: [f64; 3],
+    },
+}
+
+fn prediction_detail(over: &super::prediction::Over) -> String {
+    let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
+    let worst = over
+        .at_worst
+        .map_or(String::new(), |p| format!("; {}", p.describe()));
+    format!(
+        "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
+        over.worst, over.ticks
+    )
+}
+
+impl LogLine {
+    fn write(self, at: SystemTime, out: &mut impl Write) -> io::Result<()> {
+        let time: chrono::DateTime<chrono::Local> = at.into();
+        let time = time.format("%Y-%m-%d %H:%M:%S");
+        match self {
+            Self::Text(line) => writeln!(out, "[{time}] {line}"),
+            Self::Prediction { name, vl, over } => writeln!(
+                out,
+                "[{time}] {name} failed {} (VL {vl:.1}): {}",
+                Check::Prediction.name(),
+                prediction_detail(&over)
+            ),
+        }
+    }
+}
 
 pub struct Anticheat {
     pub config: Config,
@@ -37,7 +81,7 @@ impl Anticheat {
         }
     }
 
-    fn write_log(&mut self, line: &str) {
+    fn write_log(&mut self, line: LogLine) {
         if self.config.log.is_empty() {
             return;
         }
@@ -55,16 +99,16 @@ impl Anticheat {
             };
             // A flood of flags (a lagging player, the load-test bots) wrote to the disk on the
             // tick thread, one line at a time: the lines go to a writer thread instead, in order.
-            let (send, lines) = std::sync::mpsc::channel::<String>();
+            let (send, lines) = std::sync::mpsc::channel::<(SystemTime, LogLine)>();
             let Ok(thread) = std::thread::Builder::new()
                 .name("anticheat-log".into())
                 .spawn(move || {
                     // The lines waiting are written together, flushed once none is left.
                     let mut file = std::io::BufWriter::new(file);
-                    while let Ok(entry) = lines.recv() {
-                        let _ = file.write_all(entry.as_bytes());
-                        for entry in lines.try_iter() {
-                            let _ = file.write_all(entry.as_bytes());
+                    while let Ok((at, entry)) = lines.recv() {
+                        let _ = entry.write(at, &mut file);
+                        for (at, entry) in lines.try_iter() {
+                            let _ = entry.write(at, &mut file);
                         }
                         let _ = file.flush();
                     }
@@ -78,8 +122,7 @@ impl Anticheat {
             });
         }
         if let Some(send) = self.log.as_ref().and_then(|log| log.send.as_ref()) {
-            let time = chrono::Local::now().format("%Y-%m-%d %H:%M:%S");
-            let _ = send.send(format!("[{time}] {line}\n"));
+            let _ = send.send((SystemTime::now(), line));
         }
     }
 
@@ -152,12 +195,12 @@ fn read_strikes(path: &Path) -> StrikeStore {
 
 /// The flag log's writer thread. Dropped with the anticheat (the server stopping), it closes the
 /// channel and waits for the thread to write every line handed to it, so none is lost.
-struct LogWriter {
-    send: Option<std::sync::mpsc::Sender<String>>,
+struct LogWriter<T = (SystemTime, LogLine)> {
+    send: Option<std::sync::mpsc::Sender<T>>,
     thread: Option<std::thread::JoinHandle<()>>,
 }
 
-impl Drop for LogWriter {
+impl<T> Drop for LogWriter<T> {
     fn drop(&mut self) {
         self.send = None;
         if let Some(thread) = self.thread.take() {
@@ -508,7 +551,7 @@ impl Hub {
         detail: &str,
         events: &mut Vec<HostEvent>,
     ) -> bool {
-        self.flag_to(i, check, weight, detail, events, None)
+        self.flag_to(i, check, weight, Detail::Text(detail), events)
     }
 
     /// `prediction`: guest `conn`'s ticks that landed off the replay. A setback sends the player
@@ -520,38 +563,27 @@ impl Hub {
         agreed: [f64; 3],
     ) -> Vec<HostEvent> {
         let mut events = Vec::new();
-        if let Some(i) = self.guests.iter().position(|g| g.conn == conn) {
-            let ticks = if over.ticks == 1 { "tick" } else { "ticks" };
-            // The worst tick as played, so the log tells a lag, a glide or a ladder from a cheat.
-            let worst = over
-                .at_worst
-                .map_or(String::new(), |p| format!("; {}", p.describe()));
-            let detail = format!(
-                "moved up to {:.3} blocks off what its keys allow ({} {ticks}{worst})",
-                over.worst, over.ticks
-            );
+        if let Some(i) = self.guests.connection_index(conn) {
             let weight = over.weight;
             self.flag_to(
                 i,
                 Check::Prediction,
                 weight,
-                &detail,
+                Detail::Prediction { over, agreed },
                 &mut events,
-                Some(agreed),
             );
         }
         events
     }
 
-    /// [`Hub::flag`], whose setback sends the player to `back` (where it was by default).
+    /// Prediction setbacks use the last agreed position.
     fn flag_to(
         &mut self,
         i: usize,
         check: Check,
         weight: f32,
-        detail: &str,
+        detail: Detail<'_>,
         events: &mut Vec<HostEvent>,
-        back: Option<[f64; 3]>,
     ) -> bool {
         let ticks = self.ticks;
         let Some(ac) = self.anticheat.as_deref_mut() else {
@@ -569,6 +601,24 @@ impl Hub {
                 g.name.clone(),
             )
         });
+        // The verdict has already been applied. Only a log-only verdict
+        // can defer its detail. Alerts and actions need it immediately.
+        let formatted;
+        let (detail, back) = match detail {
+            Detail::Text(text) => (text, None),
+            Detail::Prediction { over, agreed } => {
+                if !v.alert && !v.kick && !v.setback {
+                    ac.write_log(LogLine::Prediction {
+                        name,
+                        vl: v.vl,
+                        over: *over,
+                    });
+                    return false;
+                }
+                formatted = prediction_detail(over);
+                (formatted.as_str(), Some(agreed))
+            }
+        };
         let ban_after = ac.config.actions(check).ban_after;
         let (kicks, ban) = if v.kick {
             ac.strike(uuid, check)
@@ -597,9 +647,9 @@ impl Hub {
             check.name(),
             v.vl
         );
-        ac.write_log(&line);
         // A kick or a ban is always told, so an operator can undo one that was wrong.
         if v.alert || v.kick {
+            ac.write_log(LogLine::Text(line.clone()));
             events.push(HostEvent::Warn(format!("[Anticheat] {line}")));
             if ac.config.alerts {
                 let level = ac.config.alert_level;
@@ -622,6 +672,8 @@ impl Hub {
                     op.send(&packet);
                 }
             }
+        } else {
+            ac.write_log(LogLine::Text(line));
         }
         if ban {
             // The game bans as `/ban` does, and its kick says so.
@@ -657,10 +709,12 @@ mod tests {
     fn a_failed_strike_save_keeps_the_last_complete_history() {
         let dir = tempfile::tempdir().unwrap();
         let path = dir.path().join("strikes.json");
-        let config = Config {
+        let mut config = Config {
             strikes: path.to_str().unwrap().to_owned(),
             ..Config::default()
         };
+        // Exercise persistence across a ban. Default checks never auto-ban.
+        config.ground.ban_after = 2;
 
         let mut first = Anticheat::new(config.clone());
         assert_eq!(first.strike(1, Check::Ground), (1, false));
@@ -672,7 +726,7 @@ mod tests {
         std::fs::create_dir(&unreadable_dir).unwrap();
         let mut unreadable = Anticheat::new(Config {
             strikes: unreadable_dir.to_str().unwrap().to_owned(),
-            ..Config::default()
+            ..config.clone()
         });
         assert_eq!(unreadable.strike(1, Check::Ground), (1, false));
         assert_eq!(unreadable.strike(1, Check::Ground), (2, true));
@@ -683,7 +737,7 @@ mod tests {
         std::fs::write(&corrupt, b"{not json").unwrap();
         let mut invalid = Anticheat::new(Config {
             strikes: corrupt.to_str().unwrap().to_owned(),
-            ..Config::default()
+            ..config.clone()
         });
         assert_eq!(invalid.strike(1, Check::Ground), (1, false));
         assert_eq!(invalid.strike(1, Check::Ground), (2, true));
@@ -700,7 +754,7 @@ mod tests {
             std::fs::write(&locked_path, &before).unwrap();
             let locked_config = Config {
                 strikes: locked_path.to_str().unwrap().to_owned(),
-                ..Config::default()
+                ..config.clone()
             };
             let mut restarted = Anticheat::new(locked_config.clone());
             std::fs::set_permissions(&locked_dir, std::fs::Permissions::from_mode(0o555)).unwrap();
@@ -729,7 +783,7 @@ mod tests {
             std::os::unix::fs::symlink(&target, &link).unwrap();
             let mut linked = Anticheat::new(Config {
                 strikes: link.to_str().unwrap().to_owned(),
-                ..Config::default()
+                ..config.clone()
             });
             assert_eq!(linked.strike(1, Check::Ground), (2, true));
             assert!(
@@ -762,8 +816,17 @@ mod tests {
             log: path.to_string_lossy().into_owned(),
             ..Config::default()
         });
+        anticheat.write_log(LogLine::Prediction {
+            name: "Player".into(),
+            vl: 3.0,
+            over: super::super::prediction::Over {
+                ticks: 2,
+                worst: 0.125,
+                ..Default::default()
+            },
+        });
         for i in 0..20_000 {
-            anticheat.write_log(&format!("flag {i}"));
+            anticheat.write_log(LogLine::Text(format!("flag {i}")));
         }
         drop(anticheat);
         let written = std::fs::read_to_string(&path).expect("the log was written");
@@ -772,9 +835,13 @@ mod tests {
             .lines()
             .map(|line| line.split_once("] ").expect("a timestamp").1)
             .collect();
-        assert_eq!(flags.len(), 20_000);
+        assert_eq!(flags.len(), 20_001);
+        assert_eq!(
+            flags[0],
+            "Player failed prediction (VL 3.0): moved up to 0.125 blocks off what its keys allow (2 ticks)"
+        );
         assert!(
-            flags
+            flags[1..]
                 .iter()
                 .enumerate()
                 .all(|(i, f)| *f == format!("flag {i}"))
