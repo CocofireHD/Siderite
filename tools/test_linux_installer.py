@@ -1,12 +1,19 @@
+"""Run against the disposable Ubuntu container in test-linux-installer.yml."""
+import queue
 import subprocess as sp
-import threading, queue, sys
+import sys
 import textwrap
+import threading
 
 directory = '/var/lib/siderite/SideriteServer-26.4.1'
 cmd = 'curl -fsSL https://raw.githubusercontent.com/SideriteMC/Siderite/linux-install/install.sh | bash'
+
+
 def execute(source, *args):
     sp.run(['docker', 'exec', '-i', '-u', 'siderite', '-w', directory, 'clean', 'python3', '-', *args],
            input=textwrap.dedent(source), text=True, check=True, timeout=180)
+
+
 
 def run(mode):
     ready = queue.Queue()
@@ -24,8 +31,7 @@ def run(mode):
     done
     cd "$(mktemp -d)"
     if [[ $2 = online ]]; then
-        set -o pipefail
-        bash -o pipefail -c "$1"
+        exec bash -o pipefail -c "$1"
     else
         exec script -qefc "$1" /dev/null
     fi
@@ -48,18 +54,18 @@ def run(mode):
     try:
         assert ready.get(timeout=5400), 'Installer or server exited before ready'
         execute(r"""
-            import sys, json, struct, collections
+            import sys, json, struct, collections, tomllib
             from pathlib import Path
             sys.path.insert(0, '.setup/source/tools')
             import lab, vanilla_login as vl
-            cfg = Path('server.toml').read_text()
+            cfg = tomllib.loads(Path('server.toml').read_text())['server']
             online = sys.argv[1] == 'online'
             import subprocess
             head = subprocess.check_output(['git', '-C', '.setup/source', 'rev-parse', 'HEAD'], text=True).strip()
             print('Installed revision:', head)
             assert head == '8e1f69a45234835e5b5873284236fc47cf083eb8'
-            assert 'online_mode = ' + str(online).lower() in cfg
-            assert 'whitelist = false' in cfg
+            assert cfg['online_mode'] is online and not cfg['whitelist']
+            assert cfg['port'] == 25565 and cfg['bind'] == ('' if online else '127.0.0.1')
             jar = Path('.setup/minecraft/versions/26.4.1/26.4.1.jar')
             info = lab.version_info(jar)
             assert (info['id'], info['protocol_version'], info['world_version']) == ('26.4.1',779,5141)
@@ -80,8 +86,7 @@ def run(mode):
                 c.sock.close()
                 print('Online authentication challenge received')
             else:
-                assert 'bind = "127.0.0.1"' in cfg
-                lab.version_info = lambda: info
+                assert lab.version_info() == info
                 receive = vl.Connection.receive
                 packets = collections.Counter()
                 def record(c):
@@ -95,10 +100,10 @@ def run(mode):
                 vl.Connection.receive = record
                 vl.join('127.0.0.1',25565,'LinuxTest',20)
                 print('Play packets:', packets, flush=True)
-                assert packets[51] and packets[47] and packets[74]
+                assert packets[51] and packets[47] and packets[74] and packets[46]
         """, mode)
         if mode == 'loopback':
-            test_vanilla(process, joined)
+            verify_vanilla(process, joined)
     finally:
         if process.poll() is None:
             if mode == 'online':
@@ -122,7 +127,9 @@ def run(mode):
             p.write_text(cfg.replace('bind = ""','bind = "127.0.0.1"',1)
                          .replace('online_mode = true','online_mode = false',1))
     """,mode)
-def test_vanilla(server, joined):
+
+
+def verify_vanilla(server, joined):
     # No account data or exposed ports. The repository launcher runs the unmodified
     # Mojang client jar in its official offline developer mode on a virtual display.
     launch = """
@@ -167,6 +174,8 @@ def test_vanilla(server, joined):
         # Only this disposable container runs a Java client.
         sp.run(['docker','exec','-u','siderite','clean','pkill','-TERM','-x','java'],check=False)
         client.wait(timeout=45)
+
+
 
 if __name__ == '__main__':
     run(sys.argv[1])

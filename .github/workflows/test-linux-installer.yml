@@ -21,44 +21,7 @@ jobs:
             test ! -e /var/lib/siderite
             df -h /
           '
-      - name: Restore only the compiled binaries from the clean Linux run
-        uses: actions/cache/restore@v4
-        id: compiled
-        with:
-          path: server-bin
-          key: ubuntu-24.04-siderite-8e1f69a45234835e5b5873284236fc47cf083eb8
-      - name: Prepare new resources for the client retry with the previous build
-        if: steps.compiled.outputs.cache-hit == 'true'
-        run: |
-          docker cp server-bin clean:/tmp/server-bin
-          docker exec -i clean bash -euo pipefail <<'SETUP'
-          curl -fsSL "https://raw.githubusercontent.com/SideriteMC/Siderite/2c07eb569d75e6beac63e5ba4875954d50eed98f/install.sh" -o /tmp/install.sh
-          # Reuse the published dependency and resource preparation functions, without invoking bootstrap.
-          sed '/^bootstrap$/d' /tmp/install.sh > /tmp/functions.sh
-          source /tmp/functions.sh
-          useradd --system --create-home --home-dir /var/lib/siderite --shell /usr/sbin/nologin siderite
-          chown siderite /tmp/server-bin
-          install_deps
-          runuser -u siderite -- bash -euo pipefail <<'RESTORE'
-          source /tmp/functions.sh
-          umask 077
-          dir="$HOME/SideriteServer-26.4.1"
-          mkdir -p "$dir"/{.setup,bin}
-          install -m755 /tmp/server-bin/{horizon-engine,horizon-server,horizon-prepare,siderite-plugin} "$dir/bin"
-          cd "$dir/.setup"
-          git init -q source
-          git -C source fetch --depth=1 --no-tags https://github.com/SideriteMC/Siderite.git 8e1f69a45234835e5b5873284236fc47cf083eb8
-          git -C source checkout --detach FETCH_HEAD
-          prepare_java x64
-          prepare_assets
-          "$dir/bin/horizon-prepare" --prepare --root "$PWD/source" --minecraft-dir "$PWD/minecraft" \
-            --server-jar "$PWD/server.jar" --output "$dir/resources"
-          test -s "$dir/resources/registries.json"
-          python3 -c 'import json; assert json.load(open("../resources/horizon-resources.json"))["minecraft"] == "26.4.1"'
-          touch "$dir/.siderite-26.4.1"
-          RESTORE
-          SETUP
-      - name: Run the public command and check the online server without a TTY
+      - name: Build from scratch and verify the online server without a TTY
         run: |
           curl -fsSL "https://raw.githubusercontent.com/$GITHUB_REPOSITORY/$GITHUB_SHA/tools/test_linux_installer.py" > test-installer.py
           python3 test-installer.py online
@@ -70,19 +33,6 @@ jobs:
             libdbus-1-3 libasound2t64 libvulkan1 mesa-vulkan-drivers
       - name: Repeat the command with a TTY and join on loopback with Minecraft 26.4.1
         run: python3 test-installer.py loopback
-      - name: Keep only compiled Rust binaries for debugging a failed client test
-        id: binaries
-        if: failure()
-        run: |
-          if docker exec clean test -x /var/lib/siderite/SideriteServer-26.4.1/bin/horizon-engine; then
-            docker cp clean:/var/lib/siderite/SideriteServer-26.4.1/bin ./server-bin
-            echo ready=true >> "$GITHUB_OUTPUT"
-          fi
-      - uses: actions/cache/save@v4
-        if: failure() && steps.binaries.outputs.ready == 'true'
-        with:
-          path: server-bin
-          key: ubuntu-24.04-siderite-8e1f69a45234835e5b5873284236fc47cf083eb8
       - name: Check disk usage
         if: always()
         run: docker exec clean df -h /
